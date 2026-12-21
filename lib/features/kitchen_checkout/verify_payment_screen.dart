@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../../core/formatters.dart';
 import '../../core/theme.dart';
 import '../../models/payment_model.dart';
+import '../../core/portal_header.dart';
 
 class VerifyPaymentScreen extends StatelessWidget {
   const VerifyPaymentScreen({super.key});

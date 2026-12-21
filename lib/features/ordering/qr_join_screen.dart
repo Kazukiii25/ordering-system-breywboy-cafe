@@ -2,7 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'dart:math';
+import '../../core/cafe_logo.dart';
 
 class QrJoinScreen extends StatefulWidget {
   final String tableId;
@@ -18,6 +18,9 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
   bool _joining = false;
   String? _error;
   String? _sessionId;
+
+  String get _displayTableNumber =>
+      widget.tableId.replaceFirst(RegExp(r'^[Tt]'), '');
 
   @override
   void initState() {
@@ -98,14 +101,13 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
 
     setState(() => _joining = true);
     try {
-      final pid =
-          'p_${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(999999)}';
+      final uid = FirebaseAuth.instance.currentUser!.uid;
       await FirebaseFirestore.instance
           .collection('tableSessions')
           .doc(_sessionId!)
-          .update({'participants.$pid': name});
+          .update({'participants.$uid': name});
       if (!mounted) return;
-      context.go('/table/${widget.tableId}/session/$_sessionId?p=$pid');
+      context.go('/table/${widget.tableId}/session/$_sessionId');
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -140,8 +142,9 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
                 Text(_error!, textAlign: TextAlign.center),
                 const SizedBox(height: 16),
                 ElevatedButton(
-                    onPressed: _initTableSession,
-                    child: const Text('Retry')),
+                  onPressed: _initTableSession,
+                  child: const Text('Retry'),
+                ),
               ],
             ),
           ),
@@ -150,15 +153,19 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: Text('Welcome — Table ${widget.tableId}')),
+      appBar: AppBar(
+        title: Text('Welcome - Table $_displayTableNumber'),
+      ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                const Center(child: CafeLogo(size: 120)),
+                const SizedBox(height: 20),
                 const Text(
                   'Join the live shared cart for your table.',
                   textAlign: TextAlign.center,

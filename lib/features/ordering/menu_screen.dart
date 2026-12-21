@@ -9,6 +9,7 @@ import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../models/menu_item.dart';
 import 'cart_service.dart';
+import '../../core/cafe_logo.dart';
 
 const List<String> _kFilterCategories = [
   'All',
@@ -961,25 +962,14 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 16,
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(7),
-              decoration: BoxDecoration(
-                color: CafeColors.espresso,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(
-                Icons.local_cafe_rounded,
-                color: CafeColors.caramel,
-                size: 18,
-              ),
-            ),
-            const SizedBox(width: 10),
-            const Text('Breywboy Cafe'),
-          ],
-        ),
+     titleSpacing: 16,
+     title: const Row(
+       children: [
+         CafeLogo(size: 36, showShadow: false),
+         SizedBox(width: 10),
+         Text('Breywboy Cafe'),
+       ],
+     ),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
