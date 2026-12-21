@@ -1,9 +1,33 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/formatters.dart';
 import '../../core/providers.dart';
+import '../../core/theme.dart';
 import '../../models/payment_model.dart';
+
+String _formatClock(DateTime dt) {
+  final h = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+  final m = dt.minute.toString().padLeft(2, '0');
+  final period = dt.hour >= 12 ? 'PM' : 'AM';
+  return '$h:$m $period';
+}
+
+int _orderStepIndex(String status) {
+  switch (status.toLowerCase()) {
+    case 'ready':
+    case 'completed':
+    case 'served':
+      return 2;
+    case 'preparing':
+    case 'in_progress':
+    case 'cooking':
+      return 1;
+    default:
+      return 0;
+  }
+}
 
 class SplitBillScreen extends ConsumerWidget {
   final String tableId;
@@ -17,6 +41,18 @@ class SplitBillScreen extends ConsumerWidget {
     this.participantId = '',
   });
 
+  void _backToMenu(BuildContext context) {
+    final suffix = participantId.isNotEmpty ? '?p=$participantId' : '';
+    context.go('/table/$tableId/session/$sessionId$suffix');
+  }
+
+  void _copyRef(BuildContext context, String refs) {
+    Clipboard.setData(ClipboardData(text: refs));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Copied reference code: $refs')),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ordersAsync = ref.watch(sessionOrdersProvider(sessionId));
@@ -25,204 +61,748 @@ class SplitBillScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('Table Bill — Table $tableId'),
+        title: Text('Table $tableId Bill'),
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () {
-            final suffix =
-                participantId.isNotEmpty ? '?p=$participantId' : '';
-            context.go('/table/$tableId/session/$sessionId$suffix');
-          },
+          icon: const Icon(Icons.arrow_back_rounded),
+          onPressed: () => _backToMenu(context),
         ),
       ),
-      body: ordersAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text('Error: $e')),
-        data: (orders) {
-          if (orders.isEmpty) {
-            return const Center(
-              child: Text(
-                'RM 0.00\nNo submitted orders yet.\nSubmit your shared cart to send your bill to the counter.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 16),
-              ),
-            );
-          }
-
-          // Group shares by participant UID across all submitted rounds
-          final Map dinerNames = {};
-          final Map dinerRows = {};
-          final Map dinerCents = {};
-          int grandTotalCents = 0;
-
-          for (final order in orders) {
-            for (final item in order.items) {
-              grandTotalCents += (item.unitPrice * 100).round() * item.quantity;
-              final isShared = item.shareBreakdown.length > 1;
-              for (final share in item.shareBreakdown) {
-                final uid = share.uid.isNotEmpty ? share.uid : share.nickname;
-                dinerNames[uid] = share.nickname;
-                final shareCents = (share.shareAmount * 100).round();
-                dinerCents[uid] = ((dinerCents[uid] as int?) ?? 0) + shareCents;
-
-                final List rows =
-                    dinerRows.putIfAbsent(uid, () => []);
-                rows.add({
-                  'name': item.name,
-                  'qty': item.quantity,
-                  'notes': item.notes,
-                  'shareAmount': share.shareAmount,
-                  'fullAmount': item.subtotal,
-                  'isShared': isShared,
-                  'sharedWith': item.sharedWithNames.join(', '),
-                  'splitCount': item.shareBreakdown.length,
-                });
-              }
-            }
-          }
-
-          // Map payment status/refs by diner UID (fallback to nickname for legacy bills)
-          String statusLabelFor(String uid, String name) {
-            final matching = payments.where((PaymentModel p) =>
-                (p.dinerUid != null && p.dinerUid == uid) ||
-                (p.dinerUid == null && p.dinerNickname == name));
-            if (matching.isEmpty) return 'SENT';
-            final hasPending = matching.any((p) => p.status == 'pending');
-            final hasPaid = matching.any((p) => p.status == 'paid');
-            if (!hasPending && hasPaid) return 'PAID';
-            if (hasPending && hasPaid) return 'PARTIAL';
-            return 'PENDING';
-          }
-
-          String refsFor(String uid, String name) {
-            return payments
-                .where((PaymentModel p) =>
-                    p.status == 'pending' &&
-                    ((p.dinerUid != null && p.dinerUid == uid) ||
-                        (p.dinerUid == null && p.dinerNickname == name)))
-                .map((p) => p.referenceCode)
-                .join(', ');
-          }
-
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Card(
-                color: const Color(0xFFF3ECE7),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ordersAsync.when(
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (e, _) => Center(child: Text('Error: $e')),
+            data: (orders) {
+              if (orders.isEmpty) {
+                return Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(
-                        Icons.storefront,
-                        color: Color(0xFF6F4E37),
-                      ),
-                      const SizedBox(width: 10),
-                      const Expanded(
-                        child: Text(
-                          'Your order total is sent directly to the counter checkout. State your table number and name when paying.',
-                          style: TextStyle(fontSize: 13),
+                      Container(
+                        padding: const EdgeInsets.all(22),
+                        decoration: const BoxDecoration(
+                          color: CafeColors.latte,
+                          shape: BoxShape.circle,
                         ),
+                        child: const Icon(
+                          Icons.receipt_long_rounded,
+                          size: 44,
+                          color: CafeColors.roast,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text(
+                        'RM 0.00',
+                        style: TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                          color: CafeColors.espresso,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'No submitted orders yet.\nSubmit your shared cart to send your bill straight to the counter.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: CafeColors.textMuted,
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      FilledButton.icon(
+                        onPressed: () => _backToMenu(context),
+                        icon: const Icon(Icons.restaurant_menu_rounded),
+                        label: const Text('Browse Menu'),
                       ),
                     ],
                   ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              ...dinerNames.entries.map((entry) {
-                final uid = entry.key.toString();
-                final name = entry.value.toString();
-                final rows = dinerRows[uid] as List;
-                final totalCents = dinerCents[uid] as int;
-                final status = statusLabelFor(uid, name);
-                final refs = refsFor(uid, name);
-                final badgeColor = status == 'PAID'
-                    ? Colors.green
-                    : (status == 'PARTIAL' ? Colors.blue : Colors.orange);
+                );
+              }
 
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  child: ExpansionTile(
-                    initiallyExpanded: true,
-                    title: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '$name — ${formatRM(totalCents / 100.0)}',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
+              final sortedOrders = List.from(orders)
+                ..sort((a, b) => a.submittedAt.compareTo(b.submittedAt));
+
+              final Map dinerNames = {};
+              final Map dinerRows = {};
+              final Map dinerCents = {};
+              int grandTotalCents = 0;
+
+              for (final order in sortedOrders) {
+                for (final item in order.items) {
+                  grandTotalCents +=
+                      (item.unitPrice * 100).round() * item.quantity;
+                  final isShared = item.shareBreakdown.length > 1;
+                  for (final share in item.shareBreakdown) {
+                    final uid =
+                        share.uid.isNotEmpty ? share.uid : share.nickname;
+                    dinerNames[uid] = share.nickname;
+                    final shareCents = (share.shareAmount * 100).round();
+                    dinerCents[uid] =
+                        ((dinerCents[uid] as int?) ?? 0) + shareCents;
+
+                    final List rows = dinerRows.putIfAbsent(uid, () => []);
+                    rows.add({
+                      'name': item.name,
+                      'qty': item.quantity,
+                      'notes': item.notes,
+                      'shareAmount': share.shareAmount,
+                      'fullAmount': item.subtotal,
+                      'isShared': isShared,
+                      'sharedWith': item.sharedWithNames.join(', '),
+                      'splitCount': item.shareBreakdown.length,
+                    });
+                  }
+                }
+              }
+
+              String statusLabelFor(String uid, String name) {
+                final matching = payments.where((PaymentModel p) =>
+                    (p.dinerUid != null && p.dinerUid == uid) ||
+                    (p.dinerUid == null && p.dinerNickname == name));
+                if (matching.isEmpty) return 'SENT';
+                final hasPending = matching.any((p) => p.status == 'pending');
+                final hasPaid = matching.any((p) => p.status == 'paid');
+                if (!hasPending && hasPaid) return 'PAID';
+                if (hasPending && hasPaid) return 'PARTIAL';
+                return 'PENDING';
+              }
+
+              String refsFor(String uid, String name) {
+                return payments
+                    .where((PaymentModel p) =>
+                        p.status == 'pending' &&
+                        ((p.dinerUid != null && p.dinerUid == uid) ||
+                            (p.dinerUid == null && p.dinerNickname == name)))
+                    .map((p) => p.referenceCode)
+                    .join(', ');
+              }
+
+              Color badgeColorFor(String status) {
+                if (status == 'PAID') return CafeColors.paid;
+                if (status == 'PARTIAL') return const Color(0xFF1565C0);
+                return CafeColors.pending;
+              }
+
+              int paidTotalCents = 0;
+              for (final p in payments) {
+                if (p.status == 'paid') {
+                  paidTotalCents += (p.amount * 100).round();
+                }
+              }
+              final remainingCents =
+                  (grandTotalCents - paidTotalCents).clamp(0, 99999999);
+
+              final myUid =
+                  dinerNames.containsKey(participantId) ? participantId : '';
+              final myName =
+                  myUid.isNotEmpty ? dinerNames[myUid].toString() : '';
+              final myTotalCents =
+                  myUid.isNotEmpty ? (dinerCents[myUid] as int? ?? 0) : 0;
+              final myStatus =
+                  myUid.isNotEmpty ? statusLabelFor(myUid, myName) : '';
+              final myRefs = myUid.isNotEmpty ? refsFor(myUid, myName) : '';
+
+              return ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                children: [
+                  // --- Highlighted Personal Bill Card ---
+                  if (myUid.isNotEmpty) ...[
+                    Container(
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [CafeColors.espresso, CafeColors.roast],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
                         ),
-                        Chip(
-                          visualDensity: VisualDensity.compact,
-                          backgroundColor: badgeColor.withOpacity(0.15),
-                          side: BorderSide(color: badgeColor),
-                          label: Text(
-                            status,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: badgeColor,
-                              fontWeight: FontWeight.bold,
+                        borderRadius: BorderRadius.circular(22),
+                        boxShadow: [
+                          BoxShadow(
+                            color: CafeColors.espresso.withAlpha(45),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'YOUR BILL • ${myName.toUpperCase()}',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.7,
+                                  color: Color(0xFFFFE0B2),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: myStatus == 'PAID'
+                                      ? CafeColors.paid
+                                      : CafeColors.caramel,
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Text(
+                                  myStatus,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            formatRM(myTotalCents / 100.0),
+                            style: const TextStyle(
+                              fontSize: 32,
+                              fontWeight: FontWeight.w900,
+                              color: Colors.white,
+                              letterSpacing: -0.6,
                             ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 8),
+                          if (myRefs.isNotEmpty)
+                            InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () => _copyRef(context, myRefs),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withAlpha(30),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.confirmation_number_outlined,
+                                      color: Color(0xFFFFE0B2),
+                                      size: 16,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'Ref: $myRefs',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    const Icon(
+                                      Icons.copy_rounded,
+                                      color: Color(0xFFFFE0B2),
+                                      size: 14,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          else if (myStatus == 'PAID')
+                            const Row(
+                              children: [
+                                Icon(
+                                  Icons.check_circle_rounded,
+                                  color: Color(0xFFA5E8AE),
+                                  size: 16,
+                                ),
+                                SizedBox(width: 6),
+                                Text(
+                                  'Settled at the counter. Thank you!',
+                                  style: TextStyle(
+                                    color: Color(0xFFA5E8AE),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Pay directly at the counter — just mention your table number and name.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFFEBDCD0),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    subtitle: refs.isNotEmpty ? Text('Counter Ref: $refs') : null,
-                    children: rows.map((r) {
-                      final m = r as Map;
-                      final isShared = m['isShared'] as bool;
-                      final notes = m['notes'].toString();
-                      final details = [
-                        if (isShared)
-                          'Shared w/ ${m['sharedWith']} (1/${m['splitCount']} of ${formatRM(m['fullAmount'] as double)})',
-                        if (notes.isNotEmpty) 'Note: $notes',
-                      ].join(' • ');
+                    const SizedBox(height: 16),
+                  ] else ...[
+                    Card(
+                      color: CafeColors.latte,
+                      child: const Padding(
+                        padding: EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.storefront_rounded,
+                              color: CafeColors.roast,
+                            ),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Your order total is sent directly to the counter checkout. Mention your table number and name when paying.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: CafeColors.espresso,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
 
-                      return ListTile(
-                        dense: true,
-                        title: Text('${m['qty']}× ${m['name']}'),
-                        subtitle: details.isNotEmpty ? Text(details) : null,
-                        trailing: Text(
-                          formatRM(m['shareAmount'] as double),
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                );
-              }),
-              const Divider(height: 28),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
+                  // --- Live Kitchen Progress Tracker ---
                   const Text(
-                    'Full Table Grand Total',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                  Text(
-                    formatRM(grandTotalCents / 100.0),
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF6F4E37),
+                    'KITCHEN STATUS',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.7,
+                      color: CafeColors.textMuted,
                     ),
+                  ),
+                  const SizedBox(height: 8),
+                  ...List.generate(sortedOrders.length, (idx) {
+                    final order = sortedOrders[idx];
+                    final statusStr = order.status.toString();
+                    final step = _orderStepIndex(statusStr);
+                    final isCancelled = statusStr.toLowerCase() == 'cancelled';
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Order Round ${idx + 1}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: CafeColors.espresso,
+                                  ),
+                                ),
+                                Text(
+                                  _formatClock(order.submittedAt),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: CafeColors.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            if (isCancelled)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: CafeColors.danger.withAlpha(24),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Text(
+                                  'Cancelled by kitchen',
+                                  style: TextStyle(
+                                    color: CafeColors.danger,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              )
+                            else
+                              _OrderProgressRow(activeStep: step),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+
+                  const SizedBox(height: 12),
+                  const Text(
+                    'BILL BREAKDOWN',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.7,
+                      color: CafeColors.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+
+                  // --- Per-Diner Receipt Cards ---
+                  ...dinerNames.entries.map((entry) {
+                    final uid = entry.key.toString();
+                    final name = entry.value.toString();
+                    final rows = dinerRows[uid] as List;
+                    final totalCents = dinerCents[uid] as int;
+                    final status = statusLabelFor(uid, name);
+                    final refs = refsFor(uid, name);
+                    final badgeColor = badgeColorFor(status);
+                    final avatarColor = dinerAvatarColor(uid);
+                    final isMe = uid == participantId;
+
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        side: BorderSide(
+                          color: isMe ? CafeColors.roast : CafeColors.border,
+                          width: isMe ? 1.5 : 1,
+                        ),
+                      ),
+                      child: Theme(
+                        data: Theme.of(context).copyWith(
+                          dividerColor: Colors.transparent,
+                        ),
+                        child: ExpansionTile(
+                          initiallyExpanded: true,
+                          tilePadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 4,
+                          ),
+                          leading: CircleAvatar(
+                            backgroundColor: avatarColor,
+                            child: Text(
+                              dinerInitials(name),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  isMe ? '$name (You)' : name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: CafeColors.espresso,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                formatRM(totalCents / 100.0),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  color: CafeColors.roast,
+                                ),
+                              ),
+                            ],
+                          ),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: badgeColor.withAlpha(28),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    status,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: badgeColor,
+                                    ),
+                                  ),
+                                ),
+                                if (refs.isNotEmpty)
+                                  InkWell(
+                                    onTap: () => _copyRef(context, refs),
+                                    child: Text(
+                                      'Ref: $refs',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: CafeColors.textMuted,
+                                        decoration: TextDecoration.underline,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          children: [
+                            const Divider(height: 1),
+                            ...rows.map((r) {
+                              final m = r as Map;
+                              final isShared = m['isShared'] as bool;
+                              final notes = m['notes'].toString();
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 9,
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: CafeColors.latte,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        '${m['qty']}×',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                          color: CafeColors.espresso,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            m['name'].toString(),
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w700,
+                                              color: CafeColors.espresso,
+                                            ),
+                                          ),
+                                          if (isShared)
+                                            Text(
+                                              'Split w/ ${m['sharedWith']} (1/${m['splitCount']} of ${formatRM(m['fullAmount'] as double)})',
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                color: CafeColors.matcha,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          if (notes.isNotEmpty)
+                                            Text(
+                                              'Note: $notes',
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                color: CafeColors.textMuted,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                    Text(
+                                      formatRM(m['shareAmount'] as double),
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        color: CafeColors.espresso,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+
+                  // --- Table Summary Footer ---
+                  const SizedBox(height: 6),
+                  Card(
+                    color: CafeColors.latte,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        children: [
+                          _SummaryRow(
+                            label: 'Full Table Grand Total',
+                            value: formatRM(grandTotalCents / 100.0),
+                            bold: true,
+                          ),
+                          const SizedBox(height: 6),
+                          _SummaryRow(
+                            label: 'Paid so far',
+                            value: formatRM(paidTotalCents / 100.0),
+                            valueColor: CafeColors.paid,
+                          ),
+                          const Divider(height: 18),
+                          _SummaryRow(
+                            label: 'Remaining Due',
+                            value: formatRM(remainingCents / 100.0),
+                            bold: true,
+                            valueColor: remainingCents == 0
+                                ? CafeColors.paid
+                                : CafeColors.espresso,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  FilledButton.icon(
+                    onPressed: () => _backToMenu(context),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    icon: const Icon(Icons.restaurant_menu_rounded),
+                    label: const Text('Order More Items'),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _OrderProgressRow extends StatelessWidget {
+  final int activeStep;
+  const _OrderProgressRow({required this.activeStep});
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = ['Received', 'Preparing', 'Ready'];
+    final icons = [
+      Icons.receipt_rounded,
+      Icons.coffee_maker_rounded,
+      Icons.room_service_rounded,
+    ];
+
+    return Row(
+      children: List.generate(3, (i) {
+        final done = i <= activeStep;
+        return Expanded(
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: i == 0
+                        ? const SizedBox.shrink()
+                        : Container(
+                            height: 3,
+                            color: i <= activeStep
+                                ? CafeColors.matcha
+                                : CafeColors.border,
+                          ),
+                  ),
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: done ? CafeColors.matcha : CafeColors.cream,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: done ? CafeColors.matcha : CafeColors.border,
+                        width: 1.5,
+                      ),
+                    ),
+                    child: Icon(
+                      icons[i],
+                      size: 16,
+                      color: done ? Colors.white : CafeColors.textMuted,
+                    ),
+                  ),
+                  Expanded(
+                    child: i == 2
+                        ? const SizedBox.shrink()
+                        : Container(
+                            height: 3,
+                            color: i < activeStep
+                                ? CafeColors.matcha
+                                : CafeColors.border,
+                          ),
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
-              OutlinedButton.icon(
-                onPressed: () {
-                  final suffix =
-                      participantId.isNotEmpty ? '?p=$participantId' : '';
-                  context.go('/table/$tableId/session/$sessionId$suffix');
-                },
-                icon: const Icon(Icons.restaurant_menu),
-                label: const Text('Order More Items'),
+              const SizedBox(height: 5),
+              Text(
+                labels[i],
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: done ? FontWeight.w800 : FontWeight.w500,
+                  color: done ? CafeColors.espresso : CafeColors.textMuted,
+                ),
               ),
             ],
-          );
-        },
-      ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+class _SummaryRow extends StatelessWidget {
+  final String label;
+  final String value;
+  final bool bold;
+  final Color? valueColor;
+
+  const _SummaryRow({
+    required this.label,
+    required this.value,
+    this.bold = false,
+    this.valueColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: bold ? 15 : 13.5,
+            fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
+            color: CafeColors.espresso,
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: bold ? 17 : 14,
+            fontWeight: bold ? FontWeight.w900 : FontWeight.w700,
+            color: valueColor ?? CafeColors.espresso,
+          ),
+        ),
+      ],
     );
   }
 }
