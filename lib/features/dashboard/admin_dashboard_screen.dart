@@ -112,7 +112,12 @@ class AdminDashboardTab extends ConsumerStatefulWidget {
 
 class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
   final TextEditingController _searchCtrl = TextEditingController();
+  final TextEditingController _tableSearchCtrl = TextEditingController();
   String _searchQuery = '';
+  String _tableSearchQuery = '';
+  String _statusFilter = 'all';
+  String _sortColumn = 'date'; // 'items', 'date', 'amount'
+  bool _sortAsc = false;
   String _range = 'daily'; // daily, weekly, custom
   String _chartMode = 'revenue'; // revenue, orders
   late DateTime _start;
@@ -127,6 +132,7 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _tableSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -157,6 +163,17 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
       _start = DateTime(picked.start.year, picked.start.month, picked.start.day);
       _end = DateTime(picked.end.year, picked.end.month, picked.end.day)
           .add(const Duration(days: 1));
+    });
+  }
+
+  void _toggleSort(String column) {
+    setState(() {
+      if (_sortColumn == column) {
+        _sortAsc = !_sortAsc;
+      } else {
+        _sortColumn = column;
+        _sortAsc = column == 'items';
+      }
     });
   }
 
@@ -208,7 +225,13 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
   }
 
   double _orderTotal(Map<String, dynamic> data, Map<String, _MenuMeta> menu) {
-    for (final key in ['total', 'totalAmount', 'amount', 'grandTotal', 'subtotal']) {
+    for (final key in [
+      'total',
+      'totalAmount',
+      'amount',
+      'grandTotal',
+      'subtotal',
+    ]) {
       final val = _asDouble(data[key]);
       if (val > 0) return val;
     }
@@ -231,6 +254,40 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
     return raw.replaceFirst(RegExp(r'^[Tt]'), '');
   }
 
+  String _formatStatusLabel(String raw) {
+    final cleaned = raw.trim().replaceAll('_', ' ');
+    if (cleaned.isEmpty) return 'Pending';
+    return cleaned
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .map((w) => w[0].toUpperCase() + w.substring(1).toLowerCase())
+        .join(' ');
+  }
+
+  bool _matchesOrderQuery(
+    QueryDocumentSnapshot doc,
+    String query,
+    Map<String, String> sessionPayment,
+  ) {
+    if (query.isEmpty) return true;
+    final data = _asMap(doc.data());
+    final idMatch = doc.id.toLowerCase().contains(query);
+    final tableMatch =
+        (data['tableId']?.toString() ?? '').toLowerCase().contains(query);
+    final statusMatch =
+        (data['status']?.toString() ?? '').toLowerCase().contains(query);
+    final sessionId = data['sessionId']?.toString() ?? '';
+    final payMatch = (sessionPayment[sessionId] ??
+            data['paymentMethod']?.toString() ??
+            '')
+        .toLowerCase()
+        .contains(query);
+    final items = (data['items'] as List<dynamic>? ?? const []);
+    final itemMatch = items.any((it) =>
+        (_asMap(it)['name']?.toString() ?? '').toLowerCase().contains(query));
+    return idMatch || tableMatch || statusMatch || payMatch || itemMatch;
+  }
+
   List<_ChartBucket> _buildBuckets(
     List<QueryDocumentSnapshot> paidDocs,
     List<QueryDocumentSnapshot> orderDocs,
@@ -239,7 +296,16 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
     final isRevenue = _chartMode == 'revenue';
 
     if (days <= 1) {
-      const labels = ['12 AM', '3 AM', '6 AM', '9 AM', '12 PM', '3 PM', '6 PM', '9 PM'];
+      const labels = [
+        '12 AM',
+        '3 AM',
+        '6 AM',
+        '9 AM',
+        '12 PM',
+        '3 PM',
+        '6 PM',
+        '9 PM',
+      ];
       final values = List<double>.filled(8, 0.0);
 
       if (isRevenue) {
@@ -323,14 +389,19 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
               .length;
 
           return StreamBuilder<QuerySnapshot>(
-            stream: FirebaseFirestore.instance.collection('menuItems').snapshots(),
+            stream:
+                FirebaseFirestore.instance.collection('menuItems').snapshots(),
             builder: (_, menuSnap) {
               final menuMap = <String, _MenuMeta>{};
               for (final doc in menuSnap.data?.docs ?? const []) {
                 final data = _asMap(doc.data());
-                final name = (data['name']?.toString() ?? '').trim().toLowerCase();
+                final name =
+                    (data['name']?.toString() ?? '').trim().toLowerCase();
                 if (name.isEmpty) continue;
-                final img = (data['imageUrl'] ?? data['imgUrl'] ?? data['photoUrl'] ?? '')
+                final img = (data['imageUrl'] ??
+                        data['imgUrl'] ??
+                        data['photoUrl'] ??
+                        '')
                     .toString()
                     .trim();
                 menuMap[name] = _MenuMeta(
@@ -395,24 +466,29 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
                         }
                       }
 
-                      rangeOrders.sort((a, b) {
-                        final aDt = _asDate(_asMap(a.data())['submittedAt']) ??
-                            DateTime.fromMillisecondsSinceEpoch(0);
-                        final bDt = _asDate(_asMap(b.data())['submittedAt']) ??
-                            DateTime.fromMillisecondsSinceEpoch(0);
-                        return bDt.compareTo(aDt);
-                      });
-
                       final itemStats = <String, _ItemStats>{};
+                      final statusSet = <String>{
+                        'pending',
+                        'preparing',
+                        'ready',
+                        'served',
+                        'cancelled',
+                      };
                       for (final o in rangeOrders) {
+                        final data = _asMap(o.data());
+                        final status = (data['status']?.toString() ?? 'pending')
+                            .trim()
+                            .toLowerCase();
+                        if (status.isNotEmpty) statusSet.add(status);
+
                         final items =
-                            (_asMap(o.data())['items'] as List<dynamic>? ??
-                                const []);
+                            (data['items'] as List<dynamic>? ?? const []);
                         for (final rawItem in items) {
                           final it = _asMap(rawItem);
                           final name = it['name']?.toString() ?? 'Item';
                           final qty = _asDouble(it['quantity']).round();
-                          final unitPrice = _asDouble(it['unitPrice'] ?? it['price']);
+                          final unitPrice =
+                              _asDouble(it['unitPrice'] ?? it['price']);
                           final resolvedPrice = unitPrice > 0
                               ? unitPrice
                               : (menuMap[name.toLowerCase()]?.price ?? 0);
@@ -430,38 +506,67 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
 
                       final buckets = _buildBuckets(paidDocs, rangeOrders);
 
-                      final query = _searchQuery.trim().toLowerCase();
-                      final filteredOrders = query.isEmpty
-                          ? rangeOrders
-                          : rangeOrders.where((doc) {
-                              final data = _asMap(doc.data());
-                              final idMatch = doc.id.toLowerCase().contains(query);
-                              final tableMatch =
-                                  (data['tableId']?.toString() ?? '')
-                                      .toLowerCase()
-                                      .contains(query);
-                              final statusMatch =
-                                  (data['status']?.toString() ?? '')
-                                      .toLowerCase()
-                                      .contains(query);
-                              final sessionId = data['sessionId']?.toString() ?? '';
-                              final payMatch = (sessionPayment[sessionId] ??
-                                      data['paymentMethod']?.toString() ??
-                                      '')
-                                  .toLowerCase()
-                                  .contains(query);
-                              final items =
-                                  (data['items'] as List<dynamic>? ?? const []);
-                              final itemMatch = items.any((it) =>
-                                  (_asMap(it)['name']?.toString() ?? '')
-                                      .toLowerCase()
-                                      .contains(query));
-                              return idMatch ||
-                                  tableMatch ||
-                                  statusMatch ||
-                                  payMatch ||
-                                  itemMatch;
-                            }).toList();
+                      final statusOptions = statusSet.toList();
+                      final activeStatusFilter =
+                          _statusFilter == 'all' ||
+                                  statusOptions.contains(_statusFilter)
+                              ? _statusFilter
+                              : 'all';
+
+                      final topQuery = _searchQuery.trim().toLowerCase();
+                      final tableQuery = _tableSearchQuery.trim().toLowerCase();
+
+                      final filteredOrders = rangeOrders.where((doc) {
+                        if (!_matchesOrderQuery(doc, topQuery, sessionPayment)) {
+                          return false;
+                        }
+                        if (!_matchesOrderQuery(
+                          doc,
+                          tableQuery,
+                          sessionPayment,
+                        )) {
+                          return false;
+                        }
+                        if (activeStatusFilter != 'all') {
+                          final s = (_asMap(doc.data())['status']?.toString() ??
+                                  'pending')
+                              .trim()
+                              .toLowerCase();
+                          if (s != activeStatusFilter) return false;
+                        }
+                        return true;
+                      }).toList();
+
+                      filteredOrders.sort((a, b) {
+                        final aData = _asMap(a.data());
+                        final bData = _asMap(b.data());
+                        int cmp = 0;
+                        if (_sortColumn == 'items') {
+                          final aItems =
+                              (aData['items'] as List<dynamic>? ?? const []);
+                          final bItems =
+                              (bData['items'] as List<dynamic>? ?? const []);
+                          final aName = aItems.isNotEmpty
+                              ? (_asMap(aItems.first)['name']?.toString() ?? '')
+                              : '';
+                          final bName = bItems.isNotEmpty
+                              ? (_asMap(bItems.first)['name']?.toString() ?? '')
+                              : '';
+                          cmp = aName
+                              .toLowerCase()
+                              .compareTo(bName.toLowerCase());
+                        } else if (_sortColumn == 'amount') {
+                          cmp = _orderTotal(aData, menuMap)
+                              .compareTo(_orderTotal(bData, menuMap));
+                        } else {
+                          final aDt = _asDate(aData['submittedAt']) ??
+                              DateTime.fromMillisecondsSinceEpoch(0);
+                          final bDt = _asDate(bData['submittedAt']) ??
+                              DateTime.fromMillisecondsSinceEpoch(0);
+                          cmp = aDt.compareTo(bDt);
+                        }
+                        return _sortAsc ? cmp : -cmp;
+                      });
 
                       final ordersProgress = prevOrders.isNotEmpty
                           ? (rangeOrders.length / (prevOrders.length * 1.25))
@@ -496,7 +601,8 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
                                   totalTables: totalTables,
                                   tableProgress: tableProgress,
                                   totalRevenue: totalRevenue,
-                                  salesDelta: _buildDelta(totalRevenue, prevRevenue),
+                                  salesDelta:
+                                      _buildDelta(totalRevenue, prevRevenue),
                                   salesProgress: salesProgress,
                                   lowStockCount: lowStockCount,
                                   stockProgress: stockProgress,
@@ -504,7 +610,8 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
                                 const SizedBox(height: 20),
                                 LayoutBuilder(
                                   builder: (_, constraints) {
-                                    final salesCard = _buildSalesChartCard(buckets);
+                                    final salesCard =
+                                        _buildSalesChartCard(buckets);
                                     final trendingCard = _buildTrendingCard(
                                       rankedItems: rankedItems,
                                       menuMap: menuMap,
@@ -518,7 +625,10 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
                                         children: [
                                           Expanded(flex: 7, child: salesCard),
                                           const SizedBox(width: 20),
-                                          Expanded(flex: 4, child: trendingCard),
+                                          Expanded(
+                                            flex: 4,
+                                            child: trendingCard,
+                                          ),
                                         ],
                                       );
                                     }
@@ -539,6 +649,8 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
                                   totalInRange: rangeOrders.length,
                                   menuMap: menuMap,
                                   sessionPayment: sessionPayment,
+                                  statusOptions: statusOptions,
+                                  activeStatusFilter: activeStatusFilter,
                                 ),
                               ],
                             ),
@@ -690,7 +802,8 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
             ? '$activeTables of $totalTables occupied'
             : 'No tables configured',
         subColor: activeTables > 0 ? CafeColors.matcha : CafeColors.textMuted,
-        value: totalTables > 0 ? '$activeTables / $totalTables' : '$activeTables',
+        value:
+            totalTables > 0 ? '$activeTables / $totalTables' : '$activeTables',
         progress: tableProgress,
         barColor: CafeColors.caramel,
         onTap: () => _jumpToTab(1),
@@ -1165,66 +1278,190 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
     required int totalInRange,
     required Map<String, _MenuMeta> menuMap,
     required Map<String, String> sessionPayment,
+    required List<String> statusOptions,
+    required String activeStatusFilter,
   }) {
     final visible = orders.take(10).toList();
+    final hasTableFilter =
+        _tableSearchQuery.trim().isNotEmpty ||
+        _searchQuery.trim().isNotEmpty ||
+        activeStatusFilter != 'all';
 
     return _SectionCard(
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              const Text(
-                'Recent Orders',
-                style: TextStyle(
-                  color: CafeColors.espresso,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                decoration: BoxDecoration(
-                  color: _kSoftSurface,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  _searchQuery.trim().isEmpty
-                      ? '$totalInRange total'
-                      : '${orders.length} of $totalInRange',
-                  style: const TextStyle(
-                    color: CafeColors.roast,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Recent Orders',
+                    style: TextStyle(
+                      color: CafeColors.espresso,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: _kSoftSurface,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      hasTableFilter
+                          ? '${orders.length} of $totalInRange'
+                          : '$totalInRange total',
+                      style: const TextStyle(
+                        color: CafeColors.roast,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const Spacer(),
-              TextButton(
-                onPressed: () => _jumpToTab(2),
-                style: TextButton.styleFrom(
-                  foregroundColor: CafeColors.roast,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(0, 32),
-                ),
-                child: const Text(
-                  'See all',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                ),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Container(
+                    width: 210,
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: CafeColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.search_rounded,
+                          size: 16,
+                          color: CafeColors.textMuted,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _tableSearchCtrl,
+                            onChanged: (v) =>
+                                setState(() => _tableSearchQuery = v),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: CafeColors.espresso,
+                            ),
+                            decoration: const InputDecoration(
+                              hintText: 'Search orders...',
+                              hintStyle: TextStyle(
+                                fontSize: 12.5,
+                                color: CafeColors.textMuted,
+                              ),
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              filled: false,
+                              isDense: true,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        ),
+                        if (_tableSearchQuery.isNotEmpty)
+                          InkWell(
+                            onTap: () {
+                              _tableSearchCtrl.clear();
+                              setState(() => _tableSearchQuery = '');
+                            },
+                            child: const Icon(
+                              Icons.close_rounded,
+                              size: 15,
+                              color: CafeColors.textMuted,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: CafeColors.border),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: activeStatusFilter,
+                        isDense: true,
+                        borderRadius: BorderRadius.circular(12),
+                        dropdownColor: Colors.white,
+                        icon: const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: CafeColors.textMuted,
+                        ),
+                        style: const TextStyle(
+                          color: CafeColors.espresso,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        onChanged: (value) {
+                          if (value != null) {
+                            setState(() => _statusFilter = value);
+                          }
+                        },
+                        items: [
+                          const DropdownMenuItem<String>(
+                            value: 'all',
+                            child: Text('All Status'),
+                          ),
+                          ...statusOptions.map(
+                            (s) => DropdownMenuItem<String>(
+                              value: s,
+                              child: Text(_formatStatusLabel(s)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _jumpToTab(2),
+                    style: TextButton.styleFrom(
+                      foregroundColor: CafeColors.roast,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 34),
+                    ),
+                    child: const Text(
+                      'See all',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           if (visible.isEmpty)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 28),
+              padding: const EdgeInsets.symmetric(vertical: 32),
               child: Center(
                 child: Text(
-                  _searchQuery.trim().isEmpty
-                      ? 'No orders placed in this date range yet.'
-                      : 'No orders match "$_searchQuery".',
+                  hasTableFilter
+                      ? 'No orders match the current filter.'
+                      : 'No orders placed in this date range yet.',
                   style: const TextStyle(
                     color: CafeColors.textMuted,
                     fontSize: 13,
@@ -1235,42 +1472,85 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
           else
             LayoutBuilder(
               builder: (_, constraints) {
+                final tableWidth = math.max(constraints.maxWidth, 820.0);
                 return SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minWidth: math.max(constraints.maxWidth, 720),
-                    ),
+                  child: SizedBox(
+                    width: tableWidth,
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
+                            horizontal: 12,
+                            vertical: 12,
                           ),
-                          decoration: BoxDecoration(
-                            color: _kSoftSurface,
-                            borderRadius: BorderRadius.circular(12),
+                          decoration: const BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(
+                                color: CafeColors.border,
+                                width: 1,
+                              ),
+                            ),
                           ),
-                          child: const Row(
+                          child: Row(
                             children: [
-                              SizedBox(width: 36, child: _HeaderCell('#')),
-                              Expanded(flex: 3, child: _HeaderCell('Items')),
+                              const SizedBox(
+                                width: 40,
+                                child: _TableHeaderCell('#'),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                flex: 3,
+                                child: _TableHeaderCell(
+                                  'Items',
+                                  sortable: true,
+                                  active: _sortColumn == 'items',
+                                  ascending: _sortAsc,
+                                  onTap: () => _toggleSort('items'),
+                                ),
+                              ),
+                              const SizedBox(width: 16),
+                              const SizedBox(
+                                width: 72,
+                                child: _TableHeaderCell('Table'),
+                              ),
+                              const SizedBox(width: 16),
                               Expanded(
                                 flex: 2,
-                                child: _HeaderCell('Date & Time'),
+                                child: _TableHeaderCell(
+                                  'Date & Time',
+                                  sortable: true,
+                                  active: _sortColumn == 'date',
+                                  ascending: _sortAsc,
+                                  onTap: () => _toggleSort('date'),
+                                ),
                               ),
-                              SizedBox(width: 84, child: _HeaderCell('Table')),
-                              SizedBox(width: 104, child: _HeaderCell('Total')),
+                              const SizedBox(width: 16),
+                              const SizedBox(
+                                width: 92,
+                                child: _TableHeaderCell('Payment'),
+                              ),
+                              const SizedBox(width: 16),
+                              const SizedBox(
+                                width: 124,
+                                child: _TableHeaderCell('Status'),
+                              ),
+                              const SizedBox(width: 16),
                               SizedBox(
-                                width: 96,
-                                child: _HeaderCell('Payment'),
+                                width: 112,
+                                child: _TableHeaderCell(
+                                  'Amount',
+                                  sortable: true,
+                                  active: _sortColumn == 'amount',
+                                  ascending: _sortAsc,
+                                  alignRight: true,
+                                  onTap: () => _toggleSort('amount'),
+                                ),
                               ),
-                              SizedBox(width: 108, child: _HeaderCell('Status')),
                             ],
                           ),
                         ),
-                        const SizedBox(height: 4),
                         for (int i = 0; i < visible.length; i++) ...[
                           _buildOrderRow(
                             index: i + 1,
@@ -1281,6 +1561,7 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
                           if (i != visible.length - 1)
                             Divider(
                               height: 1,
+                              thickness: 1,
                               color: CafeColors.border.withOpacity(0.55),
                             ),
                         ],
@@ -1308,10 +1589,12 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
     final firstName = firstItem['name']?.toString() ?? 'Order';
     final extraCount = math.max(0, items.length - 1);
     final itemLabel = extraCount > 0 ? '$firstName +$extraCount more' : firstName;
-    final shortId =
-        doc.id.length > 6 ? doc.id.substring(0, 6).toUpperCase() : doc.id.toUpperCase();
+    final shortId = doc.id.length > 6
+        ? doc.id.substring(0, 6).toUpperCase()
+        : doc.id.toUpperCase();
     final dt = _asDate(data['submittedAt']);
-    final dtText = dt != null ? DateFormat('dd MMM yyyy, hh:mm a').format(dt) : '—';
+    final dtText =
+        dt != null ? DateFormat('dd MMM yyyy, hh:mm a').format(dt) : '—';
     final tableText = _displayTable(data['tableId'] ?? data['tableNumber']);
     final total = _orderTotal(data, menuMap);
     final sessionId = data['sessionId']?.toString() ?? '';
@@ -1322,25 +1605,26 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
     final imgUrl = menuMap[firstName.toLowerCase()]?.imageUrl ?? '';
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
       child: Row(
         children: [
           SizedBox(
-            width: 36,
+            width: 40,
             child: Text(
               index.toString().padLeft(2, '0'),
               style: const TextStyle(
                 color: CafeColors.textMuted,
                 fontSize: 12.5,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),
+          const SizedBox(width: 12),
           Expanded(
             flex: 3,
             child: Row(
               children: [
-                _ItemAvatar(imageUrl: imgUrl, size: 38),
+                _ItemAvatar(imageUrl: imgUrl, size: 36),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -1369,18 +1653,9 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
               ],
             ),
           ),
-          Expanded(
-            flex: 2,
-            child: Text(
-              dtText,
-              style: const TextStyle(
-                color: CafeColors.textMuted,
-                fontSize: 12.5,
-              ),
-            ),
-          ),
+          const SizedBox(width: 16),
           SizedBox(
-            width: 84,
+            width: 72,
             child: Text(
               tableText,
               style: const TextStyle(
@@ -1390,19 +1665,23 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
               ),
             ),
           ),
-          SizedBox(
-            width: 104,
+          const SizedBox(width: 16),
+          Expanded(
+            flex: 2,
             child: Text(
-              total > 0 ? formatRM(total) : '—',
+              dtText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                color: CafeColors.espresso,
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
+                color: CafeColors.textMuted,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
               ),
             ),
           ),
+          const SizedBox(width: 16),
           SizedBox(
-            width: 96,
+            width: 92,
             child: Text(
               paymentText,
               maxLines: 1,
@@ -1414,11 +1693,25 @@ class _AdminDashboardTabState extends ConsumerState<AdminDashboardTab> {
               ),
             ),
           ),
+          const SizedBox(width: 16),
           SizedBox(
-            width: 108,
+            width: 124,
             child: Align(
               alignment: Alignment.centerLeft,
               child: _StatusPill(status: statusRaw),
+            ),
+          ),
+          const SizedBox(width: 16),
+          SizedBox(
+            width: 112,
+            child: Text(
+              total > 0 ? formatRM(total) : '—',
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: CafeColors.espresso,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ],
@@ -1711,7 +2004,7 @@ class _ItemAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final hasUrl = imageUrl.startsWith('http');
     return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(10),
       child: Container(
         width: size,
         height: size,
@@ -1736,19 +2029,73 @@ class _ItemAvatar extends StatelessWidget {
   }
 }
 
-class _HeaderCell extends StatelessWidget {
+class _TableHeaderCell extends StatelessWidget {
   final String text;
+  final bool sortable;
+  final bool active;
+  final bool ascending;
+  final bool alignRight;
+  final VoidCallback? onTap;
 
-  const _HeaderCell(this.text);
+  const _TableHeaderCell(
+    this.text, {
+    this.sortable = false,
+    this.active = false,
+    this.ascending = true,
+    this.alignRight = false,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      text,
-      style: const TextStyle(
-        color: CafeColors.textMuted,
-        fontSize: 12,
-        fontWeight: FontWeight.w700,
+    final labelStyle = TextStyle(
+      color: active ? CafeColors.espresso : CafeColors.textMuted,
+      fontSize: 12.5,
+      fontWeight: FontWeight.w700,
+    );
+
+    if (!sortable || onTap == null) {
+      return Text(
+        text,
+        textAlign: alignRight ? TextAlign.right : TextAlign.left,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: labelStyle,
+      );
+    }
+
+    final iconData = active
+        ? (ascending ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded)
+        : Icons.unfold_more_rounded;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.max,
+          mainAxisAlignment:
+              alignRight ? MainAxisAlignment.end : MainAxisAlignment.start,
+          children: [
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: labelStyle,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              iconData,
+              size: 14,
+              color: active
+                  ? CafeColors.roast
+                  : CafeColors.textMuted.withOpacity(0.75),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1762,29 +2109,38 @@ class _StatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Color bg;
+    Color border;
     Color fg;
 
     switch (status) {
+      case 'ready':
+        bg = const Color(0xFFEAF7EE);
+        border = const Color(0xFF9CD3AE);
+        fg = const Color(0xFF216E3F);
+        break;
       case 'served':
       case 'completed':
       case 'paid':
-      case 'ready':
-        bg = CafeColors.matcha.withOpacity(0.14);
-        fg = CafeColors.matcha;
+        bg = CafeColors.matcha.withOpacity(0.12);
+        border = CafeColors.matcha.withOpacity(0.4);
+        fg = const Color(0xFF3A6443);
         break;
       case 'preparing':
       case 'in_progress':
-        bg = CafeColors.caramel.withOpacity(0.2);
+        bg = CafeColors.caramel.withOpacity(0.16);
+        border = CafeColors.caramel.withOpacity(0.5);
         fg = CafeColors.espresso;
         break;
       case 'cancelled':
       case 'rejected':
         bg = _kAlertBg;
+        border = _kAlertAccent.withOpacity(0.38);
         fg = _kAlertAccent;
         break;
       default:
-        bg = _kSoftSurface;
-        fg = CafeColors.roast;
+        bg = const Color(0xFFFFF8E1);
+        border = const Color(0xFFECD07A);
+        fg = const Color(0xFF8A6500);
     }
 
     final display = status.isEmpty
@@ -1796,6 +2152,7 @@ class _StatusPill extends StatelessWidget {
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: border, width: 1),
       ),
       child: Text(
         display,
