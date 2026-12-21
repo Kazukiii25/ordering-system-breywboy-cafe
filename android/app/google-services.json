@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "488028163547",
+    "project_id": "breywboy-cafe-ab9b9",
+    "storage_bucket": "breywboy-cafe-ab9b9.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:488028163547:android:3033105965acd0e040ebfe",
+        "android_client_info": {
+          "package_name": "com.example.breywboy_ordering"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCgm01bVvswAuiqBLgmRYjt-BMDV150nyg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
