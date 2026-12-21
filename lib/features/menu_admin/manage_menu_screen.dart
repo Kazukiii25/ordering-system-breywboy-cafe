@@ -7,9 +7,8 @@ import 'package:image_picker/image_picker.dart';
 import '../../core/formatters.dart';
 import '../../core/menu_image.dart';
 import '../../core/providers.dart';
+import '../../core/theme.dart';
 import '../../models/menu_item.dart';
-import '../../models/raw_material.dart';
-import '../../core/portal_header.dart';
 
 const List<String> kMenuCategories = [
   'Coffee',
@@ -18,6 +17,71 @@ const List<String> kMenuCategories = [
   'Non Coffee',
   'Matcha Series',
 ];
+
+bool _isTemperatureCategory(String category) {
+  final normalized =
+      category.trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), ' ');
+  return normalized == 'coffee' || normalized == 'non coffee';
+}
+
+List<String> _parseTemperatures(Object? raw) {
+  if (raw is! List) return const [];
+  final result = <String>[];
+  for (final entry in raw) {
+    final value = entry.toString().trim().toLowerCase();
+    if (value == 'hot' && !result.contains('Hot')) {
+      result.add('Hot');
+    } else if ((value == 'ice' || value == 'iced') && !result.contains('Ice')) {
+      result.add('Ice');
+    }
+  }
+  return result;
+}
+
+Map<String, double> _parseTemperaturePrices(
+  Object? raw,
+  List<String> temps,
+  double fallbackPrice,
+) {
+  final result = <String, double>{};
+  if (raw is Map) {
+    raw.forEach((key, value) {
+      final k = key.toString().trim().toLowerCase();
+      final parsed = value is num
+          ? value.toDouble()
+          : double.tryParse(value?.toString() ?? '');
+      if (parsed != null && parsed > 0) {
+        if (k == 'hot') result['Hot'] = parsed;
+        if (k == 'ice' || k == 'iced') result['Ice'] = parsed;
+      }
+    });
+  }
+  for (final temp in temps) {
+    if (!result.containsKey(temp) && fallbackPrice > 0) {
+      result[temp] = fallbackPrice;
+    }
+  }
+  return result;
+}
+
+String _formatPriceSummary(
+  double fallbackPrice,
+  List<String> temps,
+  Map<String, double> tempPrices,
+) {
+  final prices = <double>[];
+  for (final t in temps) {
+    final p = tempPrices[t];
+    if (p != null && p > 0) prices.add(p);
+  }
+  if (prices.isEmpty) return formatRM(fallbackPrice);
+  final minPrice = prices.reduce((a, b) => a < b ? a : b);
+  final maxPrice = prices.reduce((a, b) => a > b ? a : b);
+  if ((maxPrice - minPrice).abs() < 0.001) {
+    return formatRM(minPrice);
+  }
+  return '${formatRM(minPrice)} – ${formatRM(maxPrice)}';
+}
 
 class ManageMenuScreen extends ConsumerStatefulWidget {
   const ManageMenuScreen({super.key});
@@ -29,16 +93,18 @@ class ManageMenuScreen extends ConsumerStatefulWidget {
 class _ManageMenuScreenState extends ConsumerState<ManageMenuScreen> {
   String _filterCategory = 'All';
 
-  Future<void> _openEditor(
-    List<RawMaterial> allMaterials, {
+  Future<void> _openEditor({
     MenuItem? existing,
+    List<String> initialTemperatures = const [],
+    Map<String, double> initialTemperaturePrices = const {},
   }) async {
     await showDialog(
       context: context,
       barrierDismissible: false,
       builder: (_) => _MenuEditorDialog(
-        allMaterials: allMaterials,
         existing: existing,
+        initialTemperatures: initialTemperatures,
+        initialTemperaturePrices: initialTemperaturePrices,
       ),
     );
   }
@@ -72,12 +138,11 @@ class _ManageMenuScreenState extends ConsumerState<ManageMenuScreen> {
   @override
   Widget build(BuildContext context) {
     final menuAsync = ref.watch(menuItemsProvider);
-    final materials = ref.watch(rawMaterialsProvider).asData?.value ?? [];
     final filterOptions = ['All', ...kMenuCategories];
 
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openEditor(materials),
+        onPressed: () => _openEditor(),
         icon: const Icon(Icons.add),
         label: const Text('Add Menu Item'),
       ),
@@ -100,69 +165,130 @@ class _ManageMenuScreenState extends ConsumerState<ManageMenuScreen> {
             ),
           ),
           Expanded(
-            child: menuAsync.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => Center(child: Text('Error: $e')),
-              data: (allItems) {
-                final items = _filterCategory == 'All'
-                    ? allItems
-                    : allItems
-                        .where((i) => i.category == _filterCategory)
-                        .toList();
+            child: StreamBuilder<QuerySnapshot>(
+              stream: FirebaseFirestore.instance
+                  .collection('menuItems')
+                  .snapshots(),
+              builder: (_, rawSnap) {
+                final tempsById = <String, List<String>>{};
+                final tempPricesById = <String, Map<String, double>>{};
 
-                if (items.isEmpty) {
-                  return Center(
-                    child: Text(
-                      _filterCategory == 'All'
-                          ? 'No menu items yet. Tap Add Menu Item.'
-                          : 'No items in $_filterCategory yet.',
-                    ),
-                  );
+                for (final doc in rawSnap.data?.docs ?? const []) {
+                  final rawData = doc.data();
+                  if (rawData is Map) {
+                    final temps = _parseTemperatures(rawData['temperatures']);
+                    final rawPrice = rawData['price'];
+                    final fallbackPrice = rawPrice is num
+                        ? rawPrice.toDouble()
+                        : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
+                    tempsById[doc.id] = temps;
+                    tempPricesById[doc.id] = _parseTemperaturePrices(
+                      rawData['temperaturePrices'],
+                      temps,
+                      fallbackPrice,
+                    );
+                  }
                 }
 
-                return ListView.builder(
-                  padding: const EdgeInsets.only(bottom: 88),
-                  itemCount: items.length,
-                  itemBuilder: (_, i) {
-                    final item = items[i];
-                    return Card(
-                      margin: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 6,
-                      ),
-                      child: ListTile(
-                        leading: MenuImage(
-                          imageUrl: item.imageUrl,
-                          width: 56,
-                          height: 56,
+                return menuAsync.when(
+                  loading: () =>
+                      const Center(child: CircularProgressIndicator()),
+                  error: (e, _) => Center(child: Text('Error: $e')),
+                  data: (allItems) {
+                    final items = _filterCategory == 'All'
+                        ? allItems
+                        : allItems
+                            .where((i) => i.category == _filterCategory)
+                            .toList();
+
+                    if (items.isEmpty) {
+                      return Center(
+                        child: Text(
+                          _filterCategory == 'All'
+                              ? 'No menu items yet. Tap Add Menu Item.'
+                              : 'No items in $_filterCategory yet.',
                         ),
-                        title: Text('${item.name} (${formatRM(item.price)})'),
-                        subtitle: Text(
-                          '${item.category} • ${item.recipe.length} recipe link(s)'
-                          '${item.isAvailable ? '' : ' • Out of Stock'}',
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Switch(
-                              value: item.isAvailable,
-                              onChanged: (val) => FirebaseFirestore.instance
-                                  .collection('menuItems')
-                                  .doc(item.id)
-                                  .update({'isAvailable': val}),
+                      );
+                    }
+
+                    return ListView.builder(
+                      padding: const EdgeInsets.only(bottom: 88),
+                      itemCount: items.length,
+                      itemBuilder: (_, i) {
+                        final item = items[i];
+                        final isDrink = _isTemperatureCategory(item.category);
+                        final List<String> temps = isDrink
+                            ? (tempsById[item.id] ?? [])
+                            : [];
+                        final Map<String, double> tempPrices = isDrink
+                            ? (tempPricesById[item.id] ?? {})
+                            : {};
+                        final priceSummary = isDrink
+                            ? _formatPriceSummary(item.price, temps, tempPrices)
+                            : formatRM(item.price);
+
+                        return Card(
+                          margin: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 6,
+                          ),
+                          child: ListTile(
+                            leading: MenuImage(
+                              imageUrl: item.imageUrl,
+                              width: 56,
+                              height: 56,
                             ),
-                            IconButton(
-                              icon: const Icon(Icons.edit),
-                              onPressed: () =>
-                                  _openEditor(materials, existing: item),
+                            title: Text('${item.name} ($priceSummary)'),
+                            subtitle: Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    item.isAvailable
+                                        ? item.category
+                                        : '${item.category} • Out of Stock',
+                                  ),
+                                  for (final temp in temps)
+                                    _TemperatureBadge(
+                                      label: temp,
+                                      price: tempPrices[temp] ?? item.price,
+                                    ),
+                                ],
+                              ),
                             ),
-                            IconButton(
-                              icon: const Icon(Icons.delete, color: Colors.red),
-                              onPressed: () => _confirmDelete(item),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Switch(
+                                  value: item.isAvailable,
+                                  onChanged: (val) => FirebaseFirestore.instance
+                                      .collection('menuItems')
+                                      .doc(item.id)
+                                      .update({'isAvailable': val}),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.edit),
+                                  onPressed: () => _openEditor(
+                                    existing: item,
+                                    initialTemperatures: temps,
+                                    initialTemperaturePrices: tempPrices,
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.delete,
+                                    color: Colors.red,
+                                  ),
+                                  onPressed: () => _confirmDelete(item),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ),
+                          ),
+                        );
+                      },
                     );
                   },
                 );
@@ -175,13 +301,62 @@ class _ManageMenuScreenState extends ConsumerState<ManageMenuScreen> {
   }
 }
 
+class _TemperatureBadge extends StatelessWidget {
+  final String label;
+  final double price;
+
+  const _TemperatureBadge({
+    required this.label,
+    required this.price,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isHot = label == 'Hot';
+    final bg = isHot ? const Color(0xFFFFF3E6) : const Color(0xFFEEF6FC);
+    final border = isHot ? const Color(0xFFE7BA8C) : const Color(0xFFA9CBE6);
+    final fg = isHot ? const Color(0xFF9A4A12) : const Color(0xFF1F5F8B);
+    final text = price > 0 ? '$label · ${formatRM(price)}' : label;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isHot ? Icons.local_fire_department_rounded : Icons.ac_unit_rounded,
+            size: 12,
+            color: fg,
+          ),
+          const SizedBox(width: 3),
+          Text(
+            text,
+            style: TextStyle(
+              color: fg,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MenuEditorDialog extends StatefulWidget {
-  final List<RawMaterial> allMaterials;
   final MenuItem? existing;
+  final List<String> initialTemperatures;
+  final Map<String, double> initialTemperaturePrices;
 
   const _MenuEditorDialog({
-    required this.allMaterials,
     this.existing,
+    this.initialTemperatures = const [],
+    this.initialTemperaturePrices = const {},
   });
 
   @override
@@ -191,13 +366,13 @@ class _MenuEditorDialog extends StatefulWidget {
 class _MenuEditorDialogState extends State<_MenuEditorDialog> {
   late final TextEditingController _nameCtrl;
   late final TextEditingController _priceCtrl;
-  late final TextEditingController _urlCtrl;
-  late final TextEditingController _qtyCtrl;
+  late final TextEditingController _hotPriceCtrl;
+  late final TextEditingController _icePriceCtrl;
 
   late String _category;
   late String _imageUrl;
-  late List<RecipeIngredient> _recipe;
-  RawMaterial? _selectedMat;
+  late bool _hasHot;
+  late bool _hasIce;
 
   String _imageInfo = '';
   bool _processingImage = false;
@@ -214,27 +389,47 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
     _priceCtrl = TextEditingController(
       text: existing != null ? existing.price.toStringAsFixed(2) : '',
     );
-    // Do not dump huge base64 strings into the URL text box
-    _urlCtrl = TextEditingController(text: isBase64 ? '' : existingImg);
-    _qtyCtrl = TextEditingController();
+
+    final hotInitial = widget.initialTemperaturePrices['Hot'];
+    final iceInitial = widget.initialTemperaturePrices['Ice'];
+    _hotPriceCtrl = TextEditingController(
+      text: (hotInitial != null && hotInitial > 0)
+          ? hotInitial.toStringAsFixed(2)
+          : (existing != null ? existing.price.toStringAsFixed(2) : ''),
+    );
+    _icePriceCtrl = TextEditingController(
+      text: (iceInitial != null && iceInitial > 0)
+          ? iceInitial.toStringAsFixed(2)
+          : (existing != null ? existing.price.toStringAsFixed(2) : ''),
+    );
 
     _category = (existing != null && kMenuCategories.contains(existing.category))
         ? existing.category
         : kMenuCategories.first;
 
     _imageUrl = existingImg;
-    _imageInfo = isBase64 ? 'Uploaded photo attached' : '';
-    _recipe = List<RecipeIngredient>.from(existing?.recipe ?? []);
-    _selectedMat =
-        widget.allMaterials.isNotEmpty ? widget.allMaterials.first : null;
+    _imageInfo = existingImg.isEmpty
+        ? ''
+        : (isBase64 ? 'Uploaded photo attached' : 'Current photo attached');
+
+    final normalizedTemps =
+        widget.initialTemperatures.map((t) => t.trim().toLowerCase()).toSet();
+    if (_isTemperatureCategory(_category) && normalizedTemps.isNotEmpty) {
+      _hasHot = normalizedTemps.contains('hot');
+      _hasIce =
+          normalizedTemps.contains('ice') || normalizedTemps.contains('iced');
+    } else {
+      _hasHot = true;
+      _hasIce = true;
+    }
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
     _priceCtrl.dispose();
-    _urlCtrl.dispose();
-    _qtyCtrl.dispose();
+    _hotPriceCtrl.dispose();
+    _icePriceCtrl.dispose();
     super.dispose();
   }
 
@@ -272,7 +467,6 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
       if (!mounted) return;
       setState(() {
         _imageUrl = dataUrl;
-        _urlCtrl.clear();
         _imageInfo =
             'Photo ready (${(jpgBytes.length / 1024).toStringAsFixed(0)} KB)';
       });
@@ -287,41 +481,85 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
     }
   }
 
+  void _showError(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
   Future<void> _save() async {
     final name = _nameCtrl.text.trim();
-    final price = double.tryParse(_priceCtrl.text.trim());
-    if (name.isEmpty || price == null || price <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter an item name and price > RM 0.00.'),
-        ),
-      );
+    if (name.isEmpty) {
+      _showError('Please enter an item name.');
       return;
+    }
+
+    final isDrink = _isTemperatureCategory(_category);
+    double basePrice = 0;
+    final List<String> temperatures = [];
+    final Map<String, double> temperaturePrices = {};
+
+    if (isDrink) {
+      if (!_hasHot && !_hasIce) {
+        _showError('Please select at least Hot or Ice for this drink.');
+        return;
+      }
+
+      if (_hasHot) {
+        final hotPrice = double.tryParse(_hotPriceCtrl.text.trim());
+        if (hotPrice == null || hotPrice <= 0) {
+          _showError('Please enter a valid Hot price > RM 0.00.');
+          return;
+        }
+        temperatures.add('Hot');
+        temperaturePrices['Hot'] = hotPrice;
+      }
+
+      if (_hasIce) {
+        final icePrice = double.tryParse(_icePriceCtrl.text.trim());
+        if (icePrice == null || icePrice <= 0) {
+          _showError('Please enter a valid Ice price > RM 0.00.');
+          return;
+        }
+        temperatures.add('Ice');
+        temperaturePrices['Ice'] = icePrice;
+      }
+
+      // Base price stores the lowest selected option so legacy screens show a valid starting price
+      final prices = temperaturePrices.values.toList();
+      basePrice = prices.reduce((a, b) => a < b ? a : b);
+    } else {
+      final parsed = double.tryParse(_priceCtrl.text.trim());
+      if (parsed == null || parsed <= 0) {
+        _showError('Please enter a price > RM 0.00.');
+        return;
+      }
+      basePrice = parsed;
     }
 
     setState(() => _saving = true);
     try {
-      final item = MenuItem(
-        id: widget.existing?.id ?? '',
-        name: name,
-        category: _category,
-        price: price,
-        imageUrl: _imageUrl.trim(),
-        isAvailable: widget.existing?.isAvailable ?? true,
-        recipe: _recipe,
-      );
+      final payload = <String, dynamic>{
+        'name': name,
+        'category': _category,
+        'price': basePrice,
+        'imageUrl': _imageUrl.trim(),
+        'isAvailable': widget.existing?.isAvailable ?? true,
+        'temperatures': temperatures,
+        'temperaturePrices': temperaturePrices,
+      };
+
       final col = FirebaseFirestore.instance.collection('menuItems');
       if (widget.existing == null) {
-        await col.add(item.toFirestore());
+        payload['recipe'] = [];
+        await col.add(payload);
       } else {
-        await col.doc(widget.existing!.id).update(item.toFirestore());
+        await col.doc(widget.existing!.id).update(payload);
       }
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to save item: $e')),
-        );
+        _showError('Failed to save item: $e');
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -330,6 +568,8 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final isDrink = _isTemperatureCategory(_category);
+
     return AlertDialog(
       title: Text(widget.existing == null ? 'Add Menu Item' : 'Edit Menu Item'),
       content: SizedBox(
@@ -375,7 +615,6 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
                               TextButton.icon(
                                 onPressed: () => setState(() {
                                   _imageUrl = '';
-                                  _urlCtrl.clear();
                                   _imageInfo = '';
                                 }),
                                 icon: const Icon(Icons.close, size: 18),
@@ -398,22 +637,9 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _urlCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Or paste direct image URL (optional)',
-                  hintText: 'https://...',
-                  isDense: true,
-                ),
-                onChanged: (val) => setState(() {
-                  _imageUrl = val.trim();
-                  _imageInfo = '';
-                }),
-              ),
               const SizedBox(height: 16),
 
-              // --- Name, Category Dropdown & Price ---
+              // --- Name & Category Dropdown ---
               TextField(
                 controller: _nameCtrl,
                 decoration: const InputDecoration(labelText: 'Item Name'),
@@ -438,97 +664,153 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
                         )
                         .toList(),
                     onChanged: (val) {
-                      if (val != null) setState(() => _category = val);
+                      if (val == null) return;
+                      setState(() {
+                        _category = val;
+                        if (_isTemperatureCategory(val)) {
+                          final fallback = _priceCtrl.text.trim();
+                          if (fallback.isNotEmpty) {
+                            if (_hotPriceCtrl.text.trim().isEmpty) {
+                              _hotPriceCtrl.text = fallback;
+                            }
+                            if (_icePriceCtrl.text.trim().isEmpty) {
+                              _icePriceCtrl.text = fallback;
+                            }
+                          }
+                        }
+                      });
                     },
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _priceCtrl,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'Price (RM)'),
-              ),
 
-              // --- Optional Recipe Ingredients ---
-              const Divider(height: 28),
-              const Text(
-                'Recipe Ingredients (optional)',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
-              if (widget.allMaterials.isEmpty)
+              // --- Hot / Ice Options & Separate Prices ---
+              if (isDrink) ...[
+                const SizedBox(height: 16),
                 const Text(
-                  'Add raw materials in Inventory first to link recipes.',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
-                )
-              else
-                Row(
+                  'Serving Temperature & Price',
+                  style: TextStyle(
+                    color: CafeColors.espresso,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
                   children: [
-                    Expanded(
-                      child: DropdownButton<RawMaterial>(
-                        isExpanded: true,
-                        value: _selectedMat,
-                        items: widget.allMaterials
-                            .map(
-                              (m) => DropdownMenuItem<RawMaterial>(
-                                value: m,
-                                child: Text('${m.name} (${m.unit})'),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) => setState(() => _selectedMat = v),
+                    FilterChip(
+                      label: const Text('Hot'),
+                      avatar: Icon(
+                        Icons.local_fire_department_rounded,
+                        size: 16,
+                        color: _hasHot ? Colors.white : CafeColors.roast,
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      width: 72,
-                      child: TextField(
-                        controller: _qtyCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: const InputDecoration(labelText: 'Qty'),
+                      selected: _hasHot,
+                      showCheckmark: false,
+                      backgroundColor: CafeColors.cream,
+                      selectedColor: CafeColors.roast,
+                      side: BorderSide(
+                        color: _hasHot ? CafeColors.roast : CafeColors.border,
                       ),
+                      labelStyle: TextStyle(
+                        color: _hasHot ? Colors.white : CafeColors.espresso,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                      onSelected: (selected) =>
+                          setState(() => _hasHot = selected),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.add_circle),
-                      onPressed: () {
-                        final q = double.tryParse(_qtyCtrl.text.trim());
-                        if (_selectedMat != null && q != null && q > 0) {
-                          setState(() {
-                            _recipe.removeWhere(
-                              (r) => r.rawMaterialId == _selectedMat!.id,
-                            );
-                            _recipe.add(
-                              RecipeIngredient(
-                                rawMaterialId: _selectedMat!.id,
-                                materialName: _selectedMat!.name,
-                                qtyPerServing: q,
-                                unit: _selectedMat!.unit,
-                              ),
-                            );
-                            _qtyCtrl.clear();
-                          });
-                        }
-                      },
+                    FilterChip(
+                      label: const Text('Ice'),
+                      avatar: Icon(
+                        Icons.ac_unit_rounded,
+                        size: 16,
+                        color: _hasIce ? Colors.white : CafeColors.roast,
+                      ),
+                      selected: _hasIce,
+                      showCheckmark: false,
+                      backgroundColor: CafeColors.cream,
+                      selectedColor: CafeColors.roast,
+                      side: BorderSide(
+                        color: _hasIce ? CafeColors.roast : CafeColors.border,
+                      ),
+                      labelStyle: TextStyle(
+                        color: _hasIce ? Colors.white : CafeColors.espresso,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                      onSelected: (selected) =>
+                          setState(() => _hasIce = selected),
                     ),
                   ],
                 ),
-              ..._recipe.map(
-                (r) => ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    '${r.materialName}: ${r.qtyPerServing} ${r.unit}',
+                if (!_hasHot && !_hasIce)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: Text(
+                      'Please select at least Hot or Ice.',
+                      style: TextStyle(
+                        color: Color(0xFFB44C3A),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  )
+                else ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      if (_hasHot)
+                        Expanded(
+                          child: TextField(
+                            controller: _hotPriceCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Hot Price (RM)',
+                              hintText: 'e.g. 9.00',
+                              prefixIcon: Icon(
+                                Icons.local_fire_department_rounded,
+                                size: 18,
+                                color: Color(0xFF9A4A12),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_hasHot && _hasIce) const SizedBox(width: 12),
+                      if (_hasIce)
+                        Expanded(
+                          child: TextField(
+                            controller: _icePriceCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Ice Price (RM)',
+                              hintText: 'e.g. 10.00',
+                              prefixIcon: Icon(
+                                Icons.ac_unit_rounded,
+                                size: 18,
+                                color: Color(0xFF1F5F8B),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.close, size: 18),
-                    onPressed: () => setState(() => _recipe.remove(r)),
-                  ),
+                ],
+              ] else ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _priceCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Price (RM)'),
                 ),
-              ),
+              ],
             ],
           ),
         ),

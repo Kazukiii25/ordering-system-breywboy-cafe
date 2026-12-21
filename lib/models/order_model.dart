@@ -29,6 +29,7 @@ class OrderLineItem {
   final String name;
   final double unitPrice;
   final int quantity;
+  final String temperature;
   final String notes;
   final String dinerUid;
   final String dinerNickname;
@@ -41,6 +42,7 @@ class OrderLineItem {
     required this.name,
     required this.unitPrice,
     required this.quantity,
+    this.temperature = '',
     required this.notes,
     required this.dinerUid,
     required this.dinerNickname,
@@ -77,6 +79,7 @@ class OrderLineItem {
       name: map['name']?.toString() ?? '',
       unitPrice: unitPrice,
       quantity: qty,
+      temperature: map['temperature']?.toString() ?? '',
       notes: map['notes']?.toString() ?? '',
       dinerUid: dUid,
       dinerNickname: dName,
@@ -95,6 +98,7 @@ class OrderLineItem {
         'name': name,
         'unitPrice': unitPrice,
         'quantity': quantity,
+        'temperature': temperature,
         'notes': notes,
         'dinerUid': dinerUid,
         'dinerNickname': dinerNickname,

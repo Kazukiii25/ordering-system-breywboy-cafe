@@ -6,6 +6,7 @@ class CartItem {
   final String name;
   final double unitPrice;
   final int quantity;
+  final String temperature;
   final String notes;
   final String addedByUid;
   final String addedByNickname;
@@ -18,6 +19,7 @@ class CartItem {
     required this.name,
     required this.unitPrice,
     required this.quantity,
+    this.temperature = '',
     required this.notes,
     required this.addedByUid,
     required this.addedByNickname,
@@ -43,6 +45,7 @@ class CartItem {
       name: data['name']?.toString() ?? '',
       unitPrice: (data['unitPrice'] as num? ?? 0).toDouble(),
       quantity: (data['quantity'] as num? ?? 1).toInt(),
+      temperature: data['temperature']?.toString() ?? '',
       notes: data['notes']?.toString() ?? '',
       addedByUid: addedUid,
       addedByNickname: addedName,
@@ -60,6 +63,7 @@ class CartItem {
         'name': name,
         'unitPrice': unitPrice,
         'quantity': quantity,
+        'temperature': temperature,
         'notes': notes,
         'addedByUid': addedByUid,
         'addedByNickname': addedByNickname,

@@ -3,13 +3,13 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/cafe_logo.dart';
 import '../../core/formatters.dart';
 import '../../core/menu_image.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../models/menu_item.dart';
 import 'cart_service.dart';
-import '../../core/cafe_logo.dart';
 
 const List<String> _kFilterCategories = [
   'All',
@@ -44,6 +44,24 @@ IconData _categoryIcon(String cat) {
     default:
       return Icons.grid_view_rounded;
   }
+}
+
+String _formatItemPriceRange(MenuItem item) {
+  if (!item.hasTemperatures) return formatRM(item.price);
+  final min = item.minPrice;
+  final max = item.maxPrice;
+  if ((max - min).abs() < 0.001) return formatRM(min);
+  return '${formatRM(min)} – ${formatRM(max)}';
+}
+
+class _CustomizeResult {
+  final String temperature;
+  final String notes;
+
+  const _CustomizeResult({
+    required this.temperature,
+    required this.notes,
+  });
 }
 
 class MenuScreen extends ConsumerStatefulWidget {
@@ -104,7 +122,11 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
     }
   }
 
-  Future<void> _addItemToCart(MenuItem item, {String notes = ''}) async {
+  Future<void> _addItemToCart(
+    MenuItem item, {
+    String temperature = '',
+    String notes = '',
+  }) async {
     if (_addingIds.contains(item.id)) return;
     setState(() => _addingIds.add(item.id));
     try {
@@ -117,9 +139,11 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
         item: item,
         participantId: pid,
         nickname: _nickname,
+        temperature: temperature,
         notes: notes,
       );
       if (mounted) {
+        final addedName = item.displayNameWithTemp(temperature);
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -132,7 +156,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                   size: 18,
                 ),
                 const SizedBox(width: 8),
-                Expanded(child: Text('${item.name} added to shared cart')),
+                Expanded(child: Text('$addedName added to shared cart')),
               ],
             ),
             action: SnackBarAction(
@@ -154,164 +178,31 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
     }
   }
 
-  Future<void> _openCustomizeSheet(MenuItem item) async {
-    final notesCtrl = TextEditingController();
-    final Set<String> pickedChips = {};
+  Future<void> _handleQuickAdd(MenuItem item) async {
+    if (item.temperatures.length >= 2) {
+      await _openCustomizeSheet(item);
+      return;
+    }
+    final singleTemp =
+        item.temperatures.length == 1 ? item.temperatures.first : '';
+    await _addItemToCart(item, temperature: singleTemp);
+  }
 
-    final confirmed = await showModalBottomSheet<bool>(
+  Future<void> _openCustomizeSheet(MenuItem item) async {
+    final result = await showModalBottomSheet<_CustomizeResult>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          void toggleChip(String note) {
-            setSheetState(() {
-              if (pickedChips.contains(note)) {
-                pickedChips.remove(note);
-              } else {
-                pickedChips.add(note);
-              }
-              notesCtrl.text = pickedChips.join(', ');
-            });
-          }
-
-          return Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.of(ctx).viewInsets.bottom,
-            ),
-            child: Container(
-              decoration: const BoxDecoration(
-                color: CafeColors.cream,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: CafeColors.border,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      MenuImage(
-                        imageUrl: item.imageUrl,
-                        width: 78,
-                        height: 78,
-                        borderRadius: 16,
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: CafeColors.latte,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                item.category,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: CafeColors.roast,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              item.name,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                                color: CafeColors.espresso,
-                              ),
-                            ),
-                            Text(
-                              formatRM(item.price),
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                color: CafeColors.roast,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  const Text(
-                    'Quick Preferences',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: CafeColors.espresso,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: _kQuickNotes.map((note) {
-                      final selected = pickedChips.contains(note);
-                      return FilterChip(
-                        label: Text(note),
-                        selected: selected,
-                        selectedColor: CafeColors.latte,
-                        checkmarkColor: CafeColors.espresso,
-                        side: BorderSide(
-                          color: selected
-                              ? CafeColors.roast
-                              : CafeColors.border,
-                        ),
-                        onSelected: (_) => toggleChip(note),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: notesCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Special notes (optional)',
-                      hintText: 'e.g. Less sweet, oat milk, no ice',
-                      prefixIcon: Icon(Icons.edit_note_rounded),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      icon: const Icon(Icons.add_shopping_cart_rounded),
-                      label: Text('Add to Cart • ${formatRM(item.price)}'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
+      builder: (_) => _CustomizeItemSheet(item: item),
     );
 
-    if (confirmed == true) {
-      await _addItemToCart(item, notes: notesCtrl.text);
+    if (result != null) {
+      await _addItemToCart(
+        item,
+        temperature: result.temperature,
+        notes: result.notes,
+      );
     }
-    notesCtrl.dispose();
   }
 
   void _openBillScreen() {
@@ -962,14 +853,14 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
 
     return Scaffold(
       appBar: AppBar(
-     titleSpacing: 16,
-     title: const Row(
-       children: [
-         CafeLogo(size: 36, showShadow: false),
-         SizedBox(width: 10),
-         Text('Breywboy Cafe'),
-       ],
-     ),
+        titleSpacing: 16,
+        title: const Row(
+          children: [
+            CafeLogo(size: 36, showShadow: false),
+            SizedBox(width: 10),
+            Text('Breywboy Cafe'),
+          ],
+        ),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
@@ -1391,7 +1282,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                               crossAxisCount: cols,
                               crossAxisSpacing: 12,
                               mainAxisSpacing: 12,
-                              mainAxisExtent: 136,
+                              mainAxisExtent: 152,
                             ),
                             delegate: SliverChildBuilderDelegate(
                               (_, i) {
@@ -1407,7 +1298,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                                       ? () => _openCustomizeSheet(item)
                                       : null,
                                   onQuickAdd: item.isAvailable
-                                      ? () => _addItemToCart(item)
+                                      ? () => _handleQuickAdd(item)
                                       : null,
                                 );
                               },
@@ -1420,6 +1311,357 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                 },
               );
             },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CustomizeItemSheet extends StatefulWidget {
+  final MenuItem item;
+
+  const _CustomizeItemSheet({required this.item});
+
+  @override
+  State<_CustomizeItemSheet> createState() => _CustomizeItemSheetState();
+}
+
+class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
+  final _notesCtrl = TextEditingController();
+  final Set<String> _pickedChips = {};
+  late String _selectedTemp;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedTemp =
+        widget.item.hasTemperatures ? widget.item.temperatures.first : '';
+  }
+
+  @override
+  void dispose() {
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  List<String> get _availableQuickNotes {
+    if (_selectedTemp == 'Hot') {
+      return _kQuickNotes
+          .where((n) => n != 'No ice' && n != 'Less ice')
+          .toList();
+    }
+    if (_selectedTemp == 'Ice') {
+      return _kQuickNotes.where((n) => n != 'Extra hot').toList();
+    }
+    return _kQuickNotes;
+  }
+
+  void _selectTemperature(String temp) {
+    setState(() {
+      _selectedTemp = temp;
+      final allowed = _availableQuickNotes.toSet();
+      _pickedChips.removeWhere((n) => !allowed.contains(n));
+      _notesCtrl.text = _pickedChips.join(', ');
+    });
+  }
+
+  void _toggleChip(String note) {
+    setState(() {
+      if (_pickedChips.contains(note)) {
+        _pickedChips.remove(note);
+      } else {
+        _pickedChips.add(note);
+      }
+      _notesCtrl.text = _pickedChips.join(', ');
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    final activePrice = _selectedTemp.isEmpty
+        ? item.price
+        : item.priceForTemperature(_selectedTemp);
+
+    return SafeArea(
+      top: false,
+      child: Center(
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.of(context).viewInsets.bottom,
+            ),
+            child: Container(
+              decoration: const BoxDecoration(
+                color: CafeColors.cream,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: CafeColors.border,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        MenuImage(
+                          imageUrl: item.imageUrl,
+                          width: 78,
+                          height: 78,
+                          borderRadius: 16,
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: CafeColors.latte,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  item.category,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: CafeColors.roast,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                item.name,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                  color: CafeColors.espresso,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 180),
+                                transitionBuilder: (child, anim) =>
+                                    ScaleTransition(
+                                  scale: anim,
+                                  child: FadeTransition(
+                                    opacity: anim,
+                                    child: child,
+                                  ),
+                                ),
+                                child: Text(
+                                  formatRM(activePrice),
+                                  key: ValueKey('$_selectedTemp-$activePrice'),
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w900,
+                                    color: CafeColors.roast,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (item.hasTemperatures) ...[
+                      const SizedBox(height: 18),
+                      const Text(
+                        'Serving Temperature',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: CafeColors.espresso,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          for (int i = 0; i < item.temperatures.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 10),
+                            Expanded(
+                              child: _TempOptionCard(
+                                label: item.temperatures[i],
+                                price: item.priceForTemperature(
+                                  item.temperatures[i],
+                                ),
+                                selected:
+                                    _selectedTemp == item.temperatures[i],
+                                onTap: () => _selectTemperature(
+                                  item.temperatures[i],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    const Text(
+                      'Quick Preferences',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: CafeColors.espresso,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _availableQuickNotes.map((note) {
+                        final selected = _pickedChips.contains(note);
+                        return FilterChip(
+                          label: Text(note),
+                          selected: selected,
+                          selectedColor: CafeColors.latte,
+                          checkmarkColor: CafeColors.espresso,
+                          side: BorderSide(
+                            color: selected
+                                ? CafeColors.roast
+                                : CafeColors.border,
+                          ),
+                          onSelected: (_) => _toggleChip(note),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _notesCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Special notes (optional)',
+                        hintText: 'e.g. Less sweet, oat milk',
+                        prefixIcon: Icon(Icons.edit_note_rounded),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: CafeColors.espresso,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                        ),
+                        onPressed: () => Navigator.pop(
+                          context,
+                          _CustomizeResult(
+                            temperature: _selectedTemp,
+                            notes: _notesCtrl.text,
+                          ),
+                        ),
+                        icon: const Icon(Icons.add_shopping_cart_rounded),
+                        label: Text(
+                          _selectedTemp.isEmpty
+                              ? 'Add to Cart • ${formatRM(activePrice)}'
+                              : 'Add $_selectedTemp • ${formatRM(activePrice)}',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TempOptionCard extends StatelessWidget {
+  final String label;
+  final double price;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _TempOptionCard({
+    required this.label,
+    required this.price,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isHot = label == 'Hot';
+    final accent = isHot ? const Color(0xFF9A4A12) : const Color(0xFF1F5F8B);
+    final selectedBg =
+        isHot ? const Color(0xFFFFF3E6) : const Color(0xFFEEF6FC);
+
+    return Material(
+      color: selected ? selectedBg : Colors.white,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected ? accent : CafeColors.border,
+              width: selected ? 2 : 1,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                isHot
+                    ? Icons.local_fire_department_rounded
+                    : Icons.ac_unit_rounded,
+                size: 20,
+                color: selected ? accent : CafeColors.textMuted,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: selected ? accent : CafeColors.espresso,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      formatRM(price),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: selected ? accent : CafeColors.textMuted,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -1542,19 +1784,73 @@ class _MenuCard extends StatelessWidget {
                           color: CafeColors.espresso,
                         ),
                       ),
+                      if (item.hasTemperatures) ...[
+                        const SizedBox(height: 5),
+                        Wrap(
+                          spacing: 5,
+                          runSpacing: 4,
+                          children: item.temperatures.map((temp) {
+                            final isHot = temp == 'Hot';
+                            final fg = isHot
+                                ? const Color(0xFF9A4A12)
+                                : const Color(0xFF1F5F8B);
+                            final bg = isHot
+                                ? const Color(0xFFFFF3E6)
+                                : const Color(0xFFEEF6FC);
+                            final border = isHot
+                                ? const Color(0xFFE7BA8C)
+                                : const Color(0xFFA9CBE6);
+                            return Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: bg,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: border),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    isHot
+                                        ? Icons.local_fire_department_rounded
+                                        : Icons.ac_unit_rounded,
+                                    size: 11,
+                                    color: fg,
+                                  ),
+                                  const SizedBox(width: 2.5),
+                                  Text(
+                                    temp,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: fg,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ],
                       const Spacer(),
                       Row(
                         children: [
                           Expanded(
                             child: Text(
-                              formatRM(item.price),
+                              _formatItemPriceRange(item),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 15,
+                                fontSize: 14,
                                 fontWeight: FontWeight.w900,
                                 color: CafeColors.roast,
                               ),
                             ),
                           ),
+                          const SizedBox(width: 6),
                           if (available)
                             Material(
                               color: CafeColors.espresso,

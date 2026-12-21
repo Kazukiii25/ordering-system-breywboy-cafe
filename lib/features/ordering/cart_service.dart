@@ -23,16 +23,26 @@ class CartService {
     required MenuItem item,
     required String participantId,
     required String nickname,
+    String temperature = '',
     String notes = '',
   }) async {
     final cartCol =
         _db.collection('tableSessions').doc(sessionId).collection('cartItems');
 
+    final cleanTemp = temperature.trim().isEmpty
+        ? ''
+        : normalizeTemperatureLabel(temperature);
+    final selectedPrice = cleanTemp.isEmpty
+        ? item.price
+        : item.priceForTemperature(cleanTemp);
+    final displayName = item.displayNameWithTemp(cleanTemp);
+
     final cleanNotes = notes.trim();
+    final tempKey = cleanTemp.isEmpty ? 'std' : cleanTemp.toLowerCase();
     final notesKey = cleanNotes.isEmpty
         ? 'plain'
         : base64UrlEncode(utf8.encode(cleanNotes.toLowerCase()));
-    final docId = '${participantId}_${item.id}_$notesKey';
+    final docId = '${participantId}_${item.id}_${tempKey}_$notesKey';
     final docRef = cartCol.doc(docId);
 
     await _db.runTransaction((tx) async {
@@ -41,6 +51,9 @@ class CartService {
         final data = snap.data();
         final currentQty = (data?['quantity'] as num? ?? 1).toInt();
         tx.update(docRef, {
+          'name': displayName,
+          'unitPrice': selectedPrice,
+          'temperature': cleanTemp,
           'quantity': currentQty + 1,
           'updatedAt': FieldValue.serverTimestamp(),
         });
@@ -48,9 +61,10 @@ class CartService {
         final cartItem = CartItem(
           id: docId,
           menuItemId: item.id,
-          name: item.name,
-          unitPrice: item.price,
+          name: displayName,
+          unitPrice: selectedPrice,
           quantity: 1,
+          temperature: cleanTemp,
           notes: cleanNotes,
           addedByUid: participantId,
           addedByNickname: nickname,
@@ -193,6 +207,7 @@ class CartService {
 
         final addedByUid = c['addedByUid']?.toString() ?? '';
         final addedByName = c['addedByNickname']?.toString() ?? 'Guest';
+        final temp = c['temperature']?.toString() ?? '';
         final rawSharedUids = c['sharedWithUids'] as List?;
         final rawSharedNames = c['sharedWithNames'] as List?;
 
@@ -231,6 +246,7 @@ class CartService {
             'unitPrice': unitPrice,
             'lineTotal': lineTotalCents / 100.0,
             'shareAmount': sAmount,
+            'temperature': temp,
             'notes': c['notes'] ?? '',
             'addedByNickname': addedByName,
             'sharedWithNames': sharedNames,
@@ -248,6 +264,7 @@ class CartService {
           'name': c['name'],
           'unitPrice': unitPrice,
           'quantity': qty,
+          'temperature': temp,
           'notes': c['notes'] ?? '',
           'dinerUid': addedByUid,
           'dinerNickname': addedByName,
@@ -256,7 +273,7 @@ class CartService {
           'shareBreakdown': shareBreakdown,
         });
 
-        final menuData = menuDocs[c['menuItemId']];
+        final menuData = menuDocs[c['menuItemId']?.toString()];
         final recipe = (menuData?['recipe'] as List?) ?? [];
         for (final r in recipe) {
           final matId = r['rawMaterialId'].toString();
@@ -330,10 +347,10 @@ class CartService {
         if (existingSnap != null &&
             existingSnap.exists &&
             existingSnap.data()?['status'] == 'pending') {
+          final prevData = existingSnap.data();
           final prevCents =
-              (((existingSnap.data()?['amount'] as num?) ?? 0) * 100).round();
-          final prevItems =
-              List.from((existingSnap.data()?['items'] as List?) ?? []);
+              (((prevData?['amount'] as num?) ?? 0) * 100).round();
+          final prevItems = List.from((prevData?['items'] as List?) ?? []);
           tx.update(existingSnap.reference, {
             'amount': (prevCents + addCents) / 100.0,
             'dinerNickname': nickname,
