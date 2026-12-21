@@ -121,7 +121,7 @@ class SplitBillScreen extends ConsumerWidget {
                 );
               }
 
-              final sortedOrders = List.from(orders)
+              final sortedOrders = [...orders]
                 ..sort((a, b) => a.submittedAt.compareTo(b.submittedAt));
 
               final Map dinerNames = {};
