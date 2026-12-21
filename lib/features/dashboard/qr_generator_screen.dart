@@ -10,8 +10,11 @@ class QrGeneratorScreen extends StatefulWidget {
 }
 
 class _QrGeneratorScreenState extends State<QrGeneratorScreen> {
-  final _baseUrlCtrl =
-      TextEditingController(text: 'https://breywboy.vercel.app');
+  final _baseUrlCtrl = TextEditingController(
+  text: Uri.base.origin.contains('localhost')
+      ? 'https://ordering-system-breywboy-cafe.vercel.app'
+      : Uri.base.origin,
+);
 
   @override
   void dispose() {
