@@ -46,7 +46,7 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
     });
 
     try {
-      // 1. Silent anonymous sign-in for guest diners
+      // 1. Ensure device is authenticated for Firestore security rules
       await _ensureUser();
 
       final db = FirebaseFirestore.instance;
@@ -125,12 +125,14 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
 
     setState(() => _joining = true);
     try {
-      final user = await _ensureUser();
-      final uid = user.uid;
+      await _ensureUser();
       final db = FirebaseFirestore.instance;
       final tableRef = db.collection('tables').doc(widget.tableId);
 
-      // Re-verify activeSessionId atomically so both phones always join the same session
+      // Unique ID per join so two phones never overwrite each other even if
+      // both share the same logged-in Staff/Admin FirebaseAuth account.
+      final participantId = db.collection('tableSessions').doc().id;
+
       final finalSessionId = await db.runTransaction<String>((tx) async {
         final tableSnap = await tx.get(tableRef);
         if (!tableSnap.exists) {
@@ -146,7 +148,7 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
                 ? rawActiveId
                 : null;
 
-        Map? existingSessionData;
+        Map<String, dynamic>? existingSessionData;
         if (activeId != null) {
           final sSnap = await tx.get(
             db.collection('tableSessions').doc(activeId),
@@ -163,7 +165,7 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
           tx.set(newSessionRef, {
             'tableId': widget.tableId,
             'status': 'active',
-            'participants': {uid: name},
+            'participants': {participantId: name},
             'createdAt': FieldValue.serverTimestamp(),
             'closedAt': null,
           });
@@ -174,21 +176,37 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
           return newSessionRef.id;
         }
 
-        final sessionRef = db.collection('tableSessions').doc(activeId);
+        // Preserve every existing diner and append the new unique participantId
+        final Map<String, dynamic> updatedParticipants = {};
         final rawParticipants = existingSessionData?['participants'];
         if (rawParticipants is Map) {
-          tx.update(sessionRef, {'participants.$uid': name});
-        } else {
-          tx.update(sessionRef, {
-            'participants': {uid: name},
+          rawParticipants.forEach((k, v) {
+            final existingName = v?.toString().trim() ?? '';
+            if (existingName.isNotEmpty) {
+              updatedParticipants[k.toString()] = existingName;
+            }
           });
         }
+        existingSessionData?.forEach((k, v) {
+          if (k.startsWith('participants.')) {
+            final oldId = k.substring('participants.'.length);
+            final existingName = v?.toString().trim() ?? '';
+            if (oldId.isNotEmpty && existingName.isNotEmpty) {
+              updatedParticipants.putIfAbsent(oldId, () => existingName);
+            }
+          }
+        });
+        updatedParticipants[participantId] = name;
+
+        final sessionRef = db.collection('tableSessions').doc(activeId);
+        tx.update(sessionRef, {'participants': updatedParticipants});
         return activeId;
       });
 
       if (!mounted) return;
-      // Pass ?p=$uid so MenuScreen and SplitBillScreen always identify this diner
-      context.go('/table/${widget.tableId}/session/$finalSessionId?p=$uid');
+      context.go(
+        '/table/${widget.tableId}/session/$finalSessionId?p=$participantId',
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
