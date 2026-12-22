@@ -375,30 +375,53 @@ class _ManageInventoryScreenState extends State<ManageInventoryScreen> {
                 ),
                 const SizedBox(height: 16),
 
-                // --- KPI Strip ---
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    _KpiTile(
-                      label: 'Total Ingredients',
-                      value: '${allItems.length}',
-                      icon: Icons.inventory_2_rounded,
-                      accent: CafeColors.roast,
-                    ),
-                    _KpiTile(
-                      label: 'Low Stock',
-                      value: '$lowOnlyCount',
-                      icon: Icons.warning_amber_rounded,
-                      accent: CafeColors.pending,
-                    ),
-                    _KpiTile(
-                      label: 'Out of Stock',
-                      value: '$outCount',
-                      icon: Icons.error_outline_rounded,
-                      accent: CafeColors.danger,
-                    ),
-                  ],
+                // --- KPI Strip (Full-Width Responsive) ---
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final kpiTiles = [
+                      _KpiTile(
+                        label: 'Total Ingredients',
+                        value: '${allItems.length}',
+                        icon: Icons.inventory_2_rounded,
+                        accent: CafeColors.roast,
+                      ),
+                      _KpiTile(
+                        label: 'Low Stock',
+                        value: '$lowOnlyCount',
+                        icon: Icons.warning_amber_rounded,
+                        accent: CafeColors.pending,
+                      ),
+                      _KpiTile(
+                        label: 'Out of Stock',
+                        value: '$outCount',
+                        icon: Icons.error_outline_rounded,
+                        accent: CafeColors.danger,
+                      ),
+                    ];
+
+                    if (constraints.maxWidth >= 720) {
+                      return Row(
+                        children: [
+                          Expanded(child: kpiTiles[0]),
+                          const SizedBox(width: 14),
+                          Expanded(child: kpiTiles[1]),
+                          const SizedBox(width: 14),
+                          Expanded(child: kpiTiles[2]),
+                        ],
+                      );
+                    }
+
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        kpiTiles[0],
+                        const SizedBox(height: 10),
+                        kpiTiles[1],
+                        const SizedBox(height: 10),
+                        kpiTiles[2],
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 16),
 
@@ -1285,45 +1308,52 @@ class _KpiTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      constraints: const BoxConstraints(minWidth: 160),
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: CafeColors.border),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            padding: const EdgeInsets.all(9),
+            width: 52,
+            height: 52,
             decoration: BoxDecoration(
               color: accent.withAlpha(28),
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
             ),
-            child: Icon(icon, color: accent, size: 20),
+            child: Icon(icon, color: accent, size: 26),
           ),
-          const SizedBox(width: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  color: CafeColors.textMuted,
-                  fontWeight: FontWeight.w600,
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    color: CafeColors.textMuted,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w900,
-                  color: CafeColors.espresso,
+                const SizedBox(height: 4),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w900,
+                    color: CafeColors.espresso,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
