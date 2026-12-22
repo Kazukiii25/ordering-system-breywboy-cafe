@@ -4,12 +4,14 @@ import '../../core/formatters.dart';
 import '../../models/cart_item.dart';
 import '../../models/menu_item.dart';
 
+typedef _JsonMap = Map<String, dynamic>;
+
 bool _isPlaceholderName(String value) {
   final trimmed = value.trim();
   return trimmed.isEmpty || trimmed.toLowerCase() == 'guest';
 }
 
-Map<String, String> _readParticipantsMap(Map<String, dynamic>? sessionData) {
+Map<String, String> _readParticipantsMap(_JsonMap? sessionData) {
   final Map<String, String> result = {};
   if (sessionData == null) return result;
 
@@ -30,7 +32,11 @@ Map<String, String> _readParticipantsMap(Map<String, dynamic>? sessionData) {
       final uid = k.substring('participants.'.length).trim();
       final name = v?.toString().trim() ?? '';
       if (uid.isNotEmpty && name.isNotEmpty) {
-        result.putIfAbsent(uid, () => name);
+        final existing = result[uid] ?? '';
+        if (existing.isEmpty ||
+            (_isPlaceholderName(existing) && !_isPlaceholderName(name))) {
+          result[uid] = name;
+        }
       }
     }
   });
@@ -301,8 +307,7 @@ class CartService {
         .where('status', isEqualTo: 'pending')
         .where('scope', isEqualTo: 'individual')
         .get();
-    final Map<String, DocumentReference>> pendingPayByUid =
-        {};
+    final Map<String, DocumentReference<_JsonMap>> pendingPayByUid = {};
     for (final doc in pendingSnap.docs) {
       final dUid = doc.data()['dinerUid']?.toString();
       if (dUid != null && dUid.isNotEmpty) {
@@ -317,7 +322,7 @@ class CartService {
       final sessionSnap = await tx.get(sessionRef);
       final participants = _readParticipantsMap(sessionSnap.data());
 
-      final List<DocumentSnapshot>> liveCartDocs = [];
+      final List<DocumentSnapshot<_JsonMap>> liveCartDocs = [];
       for (final d in initialSnap.docs) {
         final fresh = await tx.get(d.reference);
         if (fresh.exists) liveCartDocs.add(fresh);
@@ -329,15 +334,15 @@ class CartService {
       final uniqueMenuIds = liveCartDocs
           .map((d) => d.data()!['menuItemId'].toString())
           .toSet();
-      final Map<String, Map<String, dynamic>> menuDocs = {};
+      final Map<String, _JsonMap> menuDocs = {};
       for (final menuId in uniqueMenuIds) {
         final mSnap = await tx.get(_db.collection('menuItems').doc(menuId));
         if (mSnap.exists) menuDocs[menuId] = mSnap.data()!;
       }
 
       final Map<String, double> deductions = {};
-      final List> orderItems = [];
-      final Map<String, Map<String, dynamic>> dinerBillAdditions = {};
+      final List<_JsonMap> orderItems = [];
+      final Map<String, _JsonMap> dinerBillAdditions = {};
       int orderTotalCents = 0;
 
       for (final doc in liveCartDocs) {
@@ -376,7 +381,7 @@ class CartService {
         );
 
         final shareCentsList = splitCents(lineTotalCents, sharedUids.length);
-        final List> shareBreakdown = [];
+        final List<_JsonMap> shareBreakdown = [];
 
         for (int i = 0; i < sharedUids.length; i++) {
           final sUid = sharedUids[i];
@@ -447,7 +452,7 @@ class CartService {
       }
 
       // Read raw material docs needed for stock deduction
-      final Map<String, DocumentSnapshot>> matSnaps = {};
+      final Map<String, DocumentSnapshot<_JsonMap>> matSnaps = {};
       for (final matId in deductions.keys) {
         matSnaps[matId] =
             await tx.get(_db.collection('rawMaterials').doc(matId));
@@ -466,8 +471,7 @@ class CartService {
       }
 
       // Re-read any existing pending payment docs inside the transaction
-      final Map<String, DocumentSnapshot>>
-          existingPaySnaps = {};
+      final Map<String, DocumentSnapshot<_JsonMap>> existingPaySnaps = {};
       for (final dUid in dinerBillAdditions.keys) {
         final ref = pendingPayByUid[dUid];
         if (ref != null) {

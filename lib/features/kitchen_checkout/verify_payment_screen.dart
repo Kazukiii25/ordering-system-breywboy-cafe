@@ -6,12 +6,14 @@ import '../../core/formatters.dart';
 import '../../core/theme.dart';
 import '../../models/payment_model.dart';
 
+typedef _JsonMap = Map<String, dynamic>;
+
 bool _isPlaceholderName(String value) {
   final trimmed = value.trim();
   return trimmed.isEmpty || trimmed.toLowerCase() == 'guest';
 }
 
-Map<String, String> _readParticipantsMap(Map<String, dynamic>? sessionData) {
+Map<String, String> _readParticipantsMap(_JsonMap? sessionData) {
   final Map<String, String> result = {};
   if (sessionData == null) return result;
 
@@ -32,7 +34,11 @@ Map<String, String> _readParticipantsMap(Map<String, dynamic>? sessionData) {
       final uid = k.substring('participants.'.length).trim();
       final name = v?.toString().trim() ?? '';
       if (uid.isNotEmpty && name.isNotEmpty) {
-        result.putIfAbsent(uid, () => name);
+        final existing = result[uid] ?? '';
+        if (existing.isEmpty ||
+            (_isPlaceholderName(existing) && !_isPlaceholderName(name))) {
+          result[uid] = name;
+        }
       }
     }
   });
@@ -365,7 +371,7 @@ class _TableSessionCheckoutCard extends StatefulWidget {
 }
 
 class _TableSessionCheckoutCardState extends State<_TableSessionCheckoutCard> {
-  Stream<DocumentSnapshot>>? _sessionStream;
+  Stream<DocumentSnapshot<_JsonMap>>? _sessionStream;
 
   @override
   void initState() {
@@ -397,7 +403,7 @@ class _TableSessionCheckoutCardState extends State<_TableSessionCheckoutCard> {
     final tablePendingTotal =
         group.fold<double>(0, (sum, p) => sum + p.amount);
 
-    return StreamBuilder<DocumentSnapshot>>(
+    return StreamBuilder<DocumentSnapshot<_JsonMap>>(
       stream: _sessionStream,
       builder: (context, sessionSnap) {
         final participants = _readParticipantsMap(sessionSnap.data?.data());
