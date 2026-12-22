@@ -28,6 +28,17 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
     _initTableSession();
   }
 
+  Future<User> _ensureUser() async {
+    User? user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      user = (await FirebaseAuth.instance.signInAnonymously()).user;
+    }
+    if (user == null) {
+      throw Exception('Unable to start guest session. Please retry.');
+    }
+    return user;
+  }
+
   Future<void> _initTableSession() async {
     setState(() {
       _checking = true;
@@ -36,16 +47,53 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
 
     try {
       // 1. Silent anonymous sign-in for guest diners
-      User? user = FirebaseAuth.instance.currentUser;
-      if (user == null) {
-        user = (await FirebaseAuth.instance.signInAnonymously()).user;
-      }
+      await _ensureUser();
 
       final db = FirebaseFirestore.instance;
       final tableRef = db.collection('tables').doc(widget.tableId);
-      final tableSnap = await tableRef.get();
 
-      if (!tableSnap.exists) {
+      // 2. Transaction always reads live server data and prevents duplicate sessions
+      final sessionId = await db.runTransaction<String?>((tx) async {
+        final tableSnap = await tx.get(tableRef);
+        if (!tableSnap.exists) return null;
+
+        final tableData = tableSnap.data();
+        final rawActiveId = tableData?['activeSessionId']?.toString().trim();
+        String? activeSessionId =
+            (rawActiveId != null && rawActiveId.isNotEmpty)
+                ? rawActiveId
+                : null;
+
+        if (activeSessionId != null) {
+          final sSnap = await tx.get(
+            db.collection('tableSessions').doc(activeSessionId),
+          );
+          if (!sSnap.exists || sSnap.data()?['status'] != 'active') {
+            activeSessionId = null;
+          }
+        }
+
+        if (activeSessionId == null) {
+          final newSessionRef = db.collection('tableSessions').doc();
+          tx.set(newSessionRef, {
+            'tableId': widget.tableId,
+            'status': 'active',
+            'participants': {},
+            'createdAt': FieldValue.serverTimestamp(),
+            'closedAt': null,
+          });
+          activeSessionId = newSessionRef.id;
+          tx.update(tableRef, {
+            'activeSessionId': activeSessionId,
+            'status': 'occupied',
+          });
+        }
+
+        return activeSessionId;
+      });
+
+      if (!mounted) return;
+      if (sessionId == null) {
         setState(() {
           _error = 'Invalid or expired QR code for table "${widget.tableId}".';
           _checking = false;
@@ -53,36 +101,12 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
         return;
       }
 
-      String? activeSessionId = tableSnap.data()?['activeSessionId'];
-      if (activeSessionId != null) {
-        final sSnap =
-            await db.collection('tableSessions').doc(activeSessionId).get();
-        if (!sSnap.exists || sSnap.data()?['status'] != 'active') {
-          activeSessionId = null;
-        }
-      }
-
-      // 2. Create a new session only if none is active for this table
-      if (activeSessionId == null) {
-        final newSessionRef = await db.collection('tableSessions').add({
-          'tableId': widget.tableId,
-          'status': 'active',
-          'participants': {},
-          'createdAt': FieldValue.serverTimestamp(),
-          'closedAt': null,
-        });
-        activeSessionId = newSessionRef.id;
-        await tableRef.update({
-          'activeSessionId': activeSessionId,
-          'status': 'occupied',
-        });
-      }
-
       setState(() {
-        _sessionId = activeSessionId;
+        _sessionId = sessionId;
         _checking = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = 'Connection error: $e';
         _checking = false;
@@ -101,13 +125,70 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
 
     setState(() => _joining = true);
     try {
-      final uid = FirebaseAuth.instance.currentUser!.uid;
-      await FirebaseFirestore.instance
-          .collection('tableSessions')
-          .doc(_sessionId!)
-          .update({'participants.$uid': name});
+      final user = await _ensureUser();
+      final uid = user.uid;
+      final db = FirebaseFirestore.instance;
+      final tableRef = db.collection('tables').doc(widget.tableId);
+
+      // Re-verify activeSessionId atomically so both phones always join the same session
+      final finalSessionId = await db.runTransaction<String>((tx) async {
+        final tableSnap = await tx.get(tableRef);
+        if (!tableSnap.exists) {
+          throw Exception(
+            'Invalid or expired QR code for table "${widget.tableId}".',
+          );
+        }
+
+        final tableData = tableSnap.data();
+        final rawActiveId = tableData?['activeSessionId']?.toString().trim();
+        String? activeId =
+            (rawActiveId != null && rawActiveId.isNotEmpty)
+                ? rawActiveId
+                : null;
+
+        Map? existingSessionData;
+        if (activeId != null) {
+          final sSnap = await tx.get(
+            db.collection('tableSessions').doc(activeId),
+          );
+          if (sSnap.exists && sSnap.data()?['status'] == 'active') {
+            existingSessionData = sSnap.data();
+          } else {
+            activeId = null;
+          }
+        }
+
+        if (activeId == null) {
+          final newSessionRef = db.collection('tableSessions').doc();
+          tx.set(newSessionRef, {
+            'tableId': widget.tableId,
+            'status': 'active',
+            'participants': {uid: name},
+            'createdAt': FieldValue.serverTimestamp(),
+            'closedAt': null,
+          });
+          tx.update(tableRef, {
+            'activeSessionId': newSessionRef.id,
+            'status': 'occupied',
+          });
+          return newSessionRef.id;
+        }
+
+        final sessionRef = db.collection('tableSessions').doc(activeId);
+        final rawParticipants = existingSessionData?['participants'];
+        if (rawParticipants is Map) {
+          tx.update(sessionRef, {'participants.$uid': name});
+        } else {
+          tx.update(sessionRef, {
+            'participants': {uid: name},
+          });
+        }
+        return activeId;
+      });
+
       if (!mounted) return;
-      context.go('/table/${widget.tableId}/session/$_sessionId');
+      // Pass ?p=$uid so MenuScreen and SplitBillScreen always identify this diner
+      context.go('/table/${widget.tableId}/session/$finalSessionId?p=$uid');
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -171,9 +252,43 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 16),
                 ),
+                if (_sessionId != null)
+                  StreamBuilder<DocumentSnapshot>(
+                    stream: FirebaseFirestore.instance
+                        .collection('tableSessions')
+                        .doc(_sessionId!)
+                        .snapshots(),
+                    builder: (context, snap) {
+                      final data = snap.data?.data();
+                      final raw = data is Map ? data['participants'] : null;
+                      final List<String> names = [];
+                      if (raw is Map) {
+                        raw.forEach((_, v) {
+                          final n = v?.toString().trim() ?? '';
+                          if (n.isNotEmpty) names.add(n);
+                        });
+                      }
+                      if (names.isEmpty) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Chip(
+                          avatar: const Icon(
+                            Icons.people_alt_rounded,
+                            size: 16,
+                          ),
+                          label: Text(
+                            'At table now: ${names.join(', ')}',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 const SizedBox(height: 16),
                 TextField(
                   controller: _nicknameCtrl,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _joining ? null : _join(),
                   decoration: const InputDecoration(
                     labelText: 'Your Nickname (e.g., Ali)',
                     border: OutlineInputBorder(),
@@ -185,7 +300,14 @@ class _QrJoinScreenState extends State<QrJoinScreen> {
                   child: FilledButton(
                     onPressed: _joining ? null : _join,
                     child: _joining
-                        ? const CircularProgressIndicator()
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
                         : const Text('Join Table Session'),
                   ),
                 ),

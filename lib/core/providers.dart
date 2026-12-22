@@ -80,13 +80,31 @@ final sessionParticipantsProvider =
       .doc(sessionId)
       .snapshots()
       .map((doc) {
-    final raw = doc.data()?['participants'];
+    final data = doc.data();
     final ParticipantMap result = {};
+    if (data == null) return result;
+
+    final raw = data['participants'];
     if (raw is Map) {
       raw.forEach((k, v) {
-        result[k.toString()] = v.toString();
+        final name = v?.toString().trim() ?? '';
+        if (name.isNotEmpty) {
+          result[k.toString()] = name;
+        }
       });
     }
+
+    // Fallback in case an older document stored literal "participants.<uid>" keys
+    data.forEach((k, v) {
+      if (k.startsWith('participants.')) {
+        final uid = k.substring('participants.'.length);
+        final name = v?.toString().trim() ?? '';
+        if (uid.isNotEmpty && name.isNotEmpty) {
+          result.putIfAbsent(uid, () => name);
+        }
+      }
+    });
+
     return result;
   });
 });
