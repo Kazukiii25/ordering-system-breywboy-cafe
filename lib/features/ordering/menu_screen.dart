@@ -11,6 +11,8 @@ import '../../core/theme.dart';
 import '../../models/menu_item.dart';
 import 'cart_service.dart';
 
+typedef _JsonMap = Map<String, dynamic>;
+
 const List<String> _kFilterCategories = [
   'All',
   'Coffee',
@@ -20,12 +22,16 @@ const List<String> _kFilterCategories = [
   'Matcha Series',
 ];
 
-const List<String> _kQuickNotes = [
+const List<String> _kDrinkQuickNotes = [
   'Less sweet',
+  'Extra sweet',
   'No ice',
   'Less ice',
-  'Extra hot',
-  'Spicy',
+];
+
+const List<String> _kPastaQuickNotes = [
+  'Less spicy',
+  'Extra spicy',
   'No onion',
 ];
 
@@ -59,7 +65,7 @@ String _formatAddOnExtraPrice(double price) {
   return '+${formatRM(price)}';
 }
 
-String _extractParticipantName(Map<String, dynamic>? data, String pid) {
+String _extractParticipantName(_JsonMap? data, String pid) {
   if (data == null || pid.isEmpty) return '';
   final rawParticipants = data['participants'];
   if (rawParticipants is Map) {
@@ -159,7 +165,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
         .collection('tableSessions')
         .doc(widget.sessionId);
 
-    DocumentSnapshot> snap;
+    DocumentSnapshot<_JsonMap> snap;
     try {
       snap = await docRef.get(const GetOptions(source: Source.server));
     } catch (_) {
@@ -340,7 +346,8 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                           : 'Guest';
                       nameByUid[uid] =
                           _resolveDisplayName(participants, uid, fallback);
-                      estByUid[uid] = ((estByUid[uid] as int?) ?? 0) + shares[i];
+                      estByUid[uid] =
+                          ((estByUid[uid] as int?) ?? 0) + shares[i];
                     }
                   }
 
@@ -1456,15 +1463,23 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
   }
 
   List<String> get _availableQuickNotes {
-    if (_selectedTemp == 'Hot') {
-      return _kQuickNotes
-          .where((n) => n != 'No ice' && n != 'Less ice')
-          .toList();
+    final cat = widget.item.category.trim().toLowerCase();
+    if (cat == 'coffee' ||
+        cat == 'non coffee' ||
+        cat == 'non-coffee' ||
+        cat == 'matcha series' ||
+        cat == 'matcha') {
+      if (_selectedTemp == 'Hot') {
+        return _kDrinkQuickNotes
+            .where((n) => n != 'No ice' && n != 'Less ice')
+            .toList();
+      }
+      return _kDrinkQuickNotes;
     }
-    if (_selectedTemp == 'Ice') {
-      return _kQuickNotes.where((n) => n != 'Extra hot').toList();
+    if (cat == 'pasta') {
+      return _kPastaQuickNotes;
     }
-    return _kQuickNotes;
+    return const [];
   }
 
   void _selectTemperature(String temp) {
@@ -1502,6 +1517,13 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
     final item = widget.item;
     final orderedAddOns = _orderedSelectedAddOns;
     final activePrice = item.totalUnitPrice(_selectedTemp, orderedAddOns);
+    final quickNotes = _availableQuickNotes;
+    final cat = item.category.trim().toLowerCase();
+    final String notesHint = cat == 'pasta'
+        ? 'e.g. Less oil, extra sauce'
+        : (cat == 'snacks' || cat == 'snack'
+            ? 'e.g. Extra sauce, no mayo'
+            : 'e.g. Less sweet, less foam');
     final addOnCount = orderedAddOns.length;
     final addOnSuffix = addOnCount == 0
         ? ''
@@ -1672,42 +1694,45 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
                         ],
                       ),
                     ],
-                    const SizedBox(height: 18),
-                    const Text(
-                      'Quick Preferences',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: CafeColors.espresso,
+                    if (quickNotes.isNotEmpty) ...[
+                      const SizedBox(height: 18),
+                      const Text(
+                        'Quick Preferences',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: CafeColors.espresso,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _availableQuickNotes.map((note) {
-                        final selected = _pickedChips.contains(note);
-                        return FilterChip(
-                          label: Text(note),
-                          selected: selected,
-                          selectedColor: CafeColors.latte,
-                          checkmarkColor: CafeColors.espresso,
-                          side: BorderSide(
-                            color: selected
-                                ? CafeColors.roast
-                                : CafeColors.border,
-                          ),
-                          onSelected: (_) => _toggleChip(note),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 14),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: quickNotes.map((note) {
+                          final selected = _pickedChips.contains(note);
+                          return FilterChip(
+                            label: Text(note),
+                            selected: selected,
+                            selectedColor: CafeColors.latte,
+                            checkmarkColor: CafeColors.espresso,
+                            side: BorderSide(
+                              color: selected
+                                  ? CafeColors.roast
+                                  : CafeColors.border,
+                            ),
+                            onSelected: (_) => _toggleChip(note),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 14),
+                    ] else
+                      const SizedBox(height: 18),
                     TextField(
                       controller: _notesCtrl,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Special notes (optional)',
-                        hintText: 'e.g. Less sweet, less foam',
-                        prefixIcon: Icon(Icons.edit_note_rounded),
+                        hintText: notesHint,
+                        prefixIcon: const Icon(Icons.edit_note_rounded),
                       ),
                     ),
                     const SizedBox(height: 18),
