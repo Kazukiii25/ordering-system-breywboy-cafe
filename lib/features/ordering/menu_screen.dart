@@ -59,6 +59,34 @@ String _formatAddOnExtraPrice(double price) {
   return '+${formatRM(price)}';
 }
 
+String _extractParticipantName(Map<String, dynamic>? data, String pid) {
+  if (data == null || pid.isEmpty) return '';
+  final rawParticipants = data['participants'];
+  if (rawParticipants is Map) {
+    final val = rawParticipants[pid]?.toString().trim() ?? '';
+    if (val.isNotEmpty) return val;
+  }
+  final flatVal = data['participants.$pid']?.toString().trim() ?? '';
+  if (flatVal.isNotEmpty) return flatVal;
+  return '';
+}
+
+String _resolveDisplayName(
+  ParticipantMap participants,
+  String uid,
+  String fallback,
+) {
+  final live = participants[uid]?.trim() ?? '';
+  if (live.isNotEmpty && live.toLowerCase() != 'guest') {
+    return live;
+  }
+  final fb = fallback.trim();
+  if (fb.isNotEmpty && fb.toLowerCase() != 'guest') {
+    return fb;
+  }
+  return live.isNotEmpty ? live : (fb.isNotEmpty ? fb : 'Guest');
+}
+
 class _CustomizeResult {
   final String temperature;
   final List<String> addOns;
@@ -113,19 +141,51 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
     super.dispose();
   }
 
+  Future<String> _fetchFreshNickname(String pid) async {
+    if (pid.isEmpty) return '';
+
+    final streamMap =
+        ref.read(sessionParticipantsProvider(widget.sessionId)).asData?.value ??
+            {};
+    final fromStream = streamMap[pid]?.trim() ?? '';
+    if (fromStream.isNotEmpty && fromStream.toLowerCase() != 'guest') {
+      if (mounted && _nickname != fromStream) {
+        setState(() => _nickname = fromStream);
+      }
+      return fromStream;
+    }
+
+    final docRef = FirebaseFirestore.instance
+        .collection('tableSessions')
+        .doc(widget.sessionId);
+
+    DocumentSnapshot> snap;
+    try {
+      snap = await docRef.get(const GetOptions(source: Source.server));
+    } catch (_) {
+      snap = await docRef.get();
+    }
+
+    final fetched = _extractParticipantName(snap.data(), pid);
+    if (fetched.isNotEmpty && mounted && _nickname != fetched) {
+      setState(() => _nickname = fetched);
+    }
+    return fetched;
+  }
+
   Future<void> _loadNickname() async {
     User? user = FirebaseAuth.instance.currentUser;
     user ??= (await FirebaseAuth.instance.signInAnonymously()).user;
     final pid = _effectiveParticipantId;
     if (pid.isEmpty) return;
 
-    final snap = await FirebaseFirestore.instance
-        .collection('tableSessions')
-        .doc(widget.sessionId)
-        .get();
-    final rawParticipants = snap.data()?['participants'];
-    if (rawParticipants is Map && mounted) {
-      setState(() => _nickname = rawParticipants[pid]?.toString() ?? 'Guest');
+    try {
+      final name = await _fetchFreshNickname(pid);
+      if (name.isNotEmpty && mounted) {
+        setState(() => _nickname = name);
+      }
+    } catch (_) {
+      // Live stream and _addItemToCart will retry automatically.
     }
   }
 
@@ -142,11 +202,22 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
       user ??= (await FirebaseAuth.instance.signInAnonymously()).user;
       final pid = _effectiveParticipantId;
 
+      String activeNickname = '';
+      try {
+        activeNickname = await _fetchFreshNickname(pid);
+      } catch (_) {
+        activeNickname = '';
+      }
+      if (activeNickname.isEmpty) {
+        final local = _nickname.trim();
+        activeNickname = local.isNotEmpty ? local : 'Guest';
+      }
+
       await _cartService.addOrIncrementItem(
         sessionId: widget.sessionId,
         item: item,
         participantId: pid,
-        nickname: _nickname,
+        nickname: activeNickname,
         temperature: temperature,
         addOns: addOns,
         notes: notes,
@@ -264,10 +335,11 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                     );
                     for (int i = 0; i < c.sharedWithUids.length; i++) {
                       final uid = c.sharedWithUids[i];
-                      final name = i < c.sharedWithNames.length
+                      final fallback = i < c.sharedWithNames.length
                           ? c.sharedWithNames[i]
                           : 'Guest';
-                      nameByUid[uid] = name;
+                      nameByUid[uid] =
+                          _resolveDisplayName(participants, uid, fallback);
                       estByUid[uid] = ((estByUid[uid] as int?) ?? 0) + shares[i];
                     }
                   }
@@ -381,13 +453,33 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                                   for (int j = 0;
                                       j < c.sharedWithUids.length;
                                       j++) {
+                                    final uid = c.sharedWithUids[j];
+                                    final fallback =
+                                        j < c.sharedWithNames.length
+                                            ? c.sharedWithNames[j]
+                                            : 'Guest';
                                     optionMap.putIfAbsent(
-                                      c.sharedWithUids[j],
-                                      () => j < c.sharedWithNames.length
-                                          ? c.sharedWithNames[j]
-                                          : 'Guest',
+                                      uid,
+                                      () => _resolveDisplayName(
+                                        participants,
+                                        uid,
+                                        fallback,
+                                      ),
                                     );
                                   }
+
+                                  final assignedNames = [
+                                    for (int j = 0;
+                                        j < c.sharedWithUids.length;
+                                        j++)
+                                      _resolveDisplayName(
+                                        participants,
+                                        c.sharedWithUids[j],
+                                        j < c.sharedWithNames.length
+                                            ? c.sharedWithNames[j]
+                                            : 'Guest',
+                                      ),
+                                  ].join(', ');
 
                                   final isShared = c.sharedWithUids.length > 1;
                                   return Card(
@@ -630,7 +722,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                                                   child: Text(
                                                     isShared
                                                         ? 'Split ${c.sharedWithUids.length} ways • ${formatRM(c.sharePerPerson)} each'
-                                                        : 'Assigned to ${c.sharedWithNames.join(', ')}',
+                                                        : 'Assigned to $assignedNames',
                                                     style: TextStyle(
                                                       fontSize: 12,
                                                       fontWeight:
@@ -848,6 +940,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
     int cartTotalCents = 0;
     int myShareCents = 0;
     final myPid = _effectiveParticipantId;
+    final displayNickname = _resolveDisplayName(participants, myPid, _nickname);
 
     for (final c in cartItems) {
       totalItems += c.quantity;
@@ -1085,7 +1178,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                                     ),
                                     const SizedBox(height: 10),
                                     Text(
-                                      'Hey $_nickname, ready to sip?',
+                                      'Hey $displayNickname, ready to sip?',
                                       style: const TextStyle(
                                         fontSize: 22,
                                         fontWeight: FontWeight.w900,

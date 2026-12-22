@@ -58,6 +58,8 @@ class SplitBillScreen extends ConsumerWidget {
     final ordersAsync = ref.watch(sessionOrdersProvider(sessionId));
     final payments =
         ref.watch(sessionPaymentsProvider(sessionId)).asData?.value ?? [];
+    final participants =
+        ref.watch(sessionParticipantsProvider(sessionId)).asData?.value ?? {};
 
     return Scaffold(
       appBar: AppBar(
@@ -121,6 +123,18 @@ class SplitBillScreen extends ConsumerWidget {
                 );
               }
 
+              String resolveDinerName(String uid, String fallback) {
+                final live = participants[uid]?.trim() ?? '';
+                if (live.isNotEmpty && live.toLowerCase() != 'guest') {
+                  return live;
+                }
+                final fb = fallback.trim();
+                if (fb.isNotEmpty && fb.toLowerCase() != 'guest') {
+                  return fb;
+                }
+                return live.isNotEmpty ? live : (fb.isNotEmpty ? fb : 'Guest');
+              }
+
               final sortedOrders = [...orders]
                 ..sort((a, b) => a.submittedAt.compareTo(b.submittedAt));
 
@@ -134,10 +148,24 @@ class SplitBillScreen extends ConsumerWidget {
                   grandTotalCents +=
                       (item.unitPrice * 100).round() * item.quantity;
                   final isShared = item.shareBreakdown.length > 1;
+                  final resolvedSharedNames = item.shareBreakdown
+                      .map(
+                        (s) => resolveDinerName(
+                          s.uid.isNotEmpty ? s.uid : s.nickname,
+                          s.nickname,
+                        ),
+                      )
+                      .join(', ');
                   for (final share in item.shareBreakdown) {
                     final uid =
                         share.uid.isNotEmpty ? share.uid : share.nickname;
-                    dinerNames[uid] = share.nickname;
+                    final candidateName = resolveDinerName(uid, share.nickname);
+                    final existingName = dinerNames[uid]?.toString() ?? '';
+                    if (existingName.isEmpty ||
+                        (existingName.toLowerCase() == 'guest' &&
+                            candidateName.toLowerCase() != 'guest')) {
+                      dinerNames[uid] = candidateName;
+                    }
                     final shareCents = (share.shareAmount * 100).round();
                     dinerCents[uid] =
                         ((dinerCents[uid] as int?) ?? 0) + shareCents;
@@ -150,7 +178,9 @@ class SplitBillScreen extends ConsumerWidget {
                       'shareAmount': share.shareAmount,
                       'fullAmount': item.subtotal,
                       'isShared': isShared,
-                      'sharedWith': item.sharedWithNames.join(', '),
+                      'sharedWith': resolvedSharedNames.isNotEmpty
+                          ? resolvedSharedNames
+                          : item.sharedWithNames.join(', '),
                       'splitCount': item.shareBreakdown.length,
                     });
                   }

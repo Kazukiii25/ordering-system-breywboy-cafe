@@ -4,6 +4,64 @@ import '../../core/formatters.dart';
 import '../../models/cart_item.dart';
 import '../../models/menu_item.dart';
 
+bool _isPlaceholderName(String value) {
+  final trimmed = value.trim();
+  return trimmed.isEmpty || trimmed.toLowerCase() == 'guest';
+}
+
+Map<String, String> _readParticipantsMap(Map<String, dynamic>? sessionData) {
+  final Map<String, String> result = {};
+  if (sessionData == null) return result;
+
+  final raw = sessionData['participants'];
+  if (raw is Map) {
+    raw.forEach((k, v) {
+      final uid = k.toString().trim();
+      final name = v?.toString().trim() ?? '';
+      if (uid.isNotEmpty && name.isNotEmpty) {
+        result[uid] = name;
+      }
+    });
+  }
+
+  // Fallback for legacy flat keys "participants.<uid>"
+  sessionData.forEach((k, v) {
+    if (k.startsWith('participants.')) {
+      final uid = k.substring('participants.'.length).trim();
+      final name = v?.toString().trim() ?? '';
+      if (uid.isNotEmpty && name.isNotEmpty) {
+        result.putIfAbsent(uid, () => name);
+      }
+    }
+  });
+
+  return result;
+}
+
+String _resolveDinerName(
+  Map<String, String> participants,
+  String uid,
+  String fallback,
+) {
+  final live = participants[uid]?.trim() ?? '';
+  if (!_isPlaceholderName(live)) return live;
+  final fb = fallback.trim();
+  if (!_isPlaceholderName(fb)) return fb;
+  if (live.isNotEmpty) return live;
+  if (fb.isNotEmpty) return fb;
+  return 'Guest';
+}
+
+String _pickBetterName(String preferred, String existing) {
+  final p = preferred.trim();
+  final e = existing.trim();
+  if (!_isPlaceholderName(p)) return p;
+  if (!_isPlaceholderName(e)) return e;
+  if (p.isNotEmpty) return p;
+  if (e.isNotEmpty) return e;
+  return 'Guest';
+}
+
 class CartService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
@@ -27,8 +85,8 @@ class CartService {
     List<String> addOns = const [],
     String notes = '',
   }) async {
-    final cartCol =
-        _db.collection('tableSessions').doc(sessionId).collection('cartItems');
+    final sessionRef = _db.collection('tableSessions').doc(sessionId);
+    final cartCol = sessionRef.collection('cartItems');
 
     final cleanTemp = temperature.trim().isEmpty
         ? ''
@@ -68,16 +126,55 @@ class CartService {
     final docRef = cartCol.doc(docId);
 
     await _db.runTransaction((tx) async {
+      // Reads first: pull live session participants so 'Guest' is never stored
+      final sessionSnap = await tx.get(sessionRef);
       final snap = await tx.get(docRef);
+      final participants = _readParticipantsMap(sessionSnap.data());
+      final resolvedName =
+          _resolveDinerName(participants, participantId, nickname);
+
       if (snap.exists) {
         final data = snap.data();
         final currentQty = (data?['quantity'] as num? ?? 1).toInt();
+        final existingAddedByUid =
+            data?['addedByUid']?.toString() ?? participantId;
+        final existingAddedByName =
+            data?['addedByNickname']?.toString() ?? '';
+        final ownerFallback = existingAddedByUid == participantId
+            ? resolvedName
+            : existingAddedByName;
+        final updatedAddedByName = _pickBetterName(
+          _resolveDinerName(participants, existingAddedByUid, ownerFallback),
+          existingAddedByName,
+        );
+
+        final rawSharedUids = data?['sharedWithUids'] as List?;
+        final rawSharedNames = data?['sharedWithNames'] as List?;
+        final List<String> updatedSharedUids =
+            (rawSharedUids != null && rawSharedUids.isNotEmpty)
+                ? rawSharedUids.map((e) => e.toString()).toList()
+                : [existingAddedByUid];
+        final List<String> updatedSharedNames = List<String>.generate(
+          updatedSharedUids.length,
+          (i) {
+            final uid = updatedSharedUids[i];
+            final existingName =
+                (rawSharedNames != null && i < rawSharedNames.length)
+                    ? rawSharedNames[i].toString()
+                    : (uid == existingAddedByUid ? updatedAddedByName : '');
+            return _resolveDinerName(participants, uid, existingName);
+          },
+        );
+
         tx.update(docRef, {
           'name': displayName,
           'unitPrice': selectedPrice,
           'temperature': cleanTemp,
           'addOns': cleanAddOns,
           'quantity': currentQty + 1,
+          'addedByNickname': updatedAddedByName,
+          'sharedWithUids': updatedSharedUids,
+          'sharedWithNames': updatedSharedNames,
           'updatedAt': FieldValue.serverTimestamp(),
         });
       } else {
@@ -91,9 +188,9 @@ class CartService {
           addOns: cleanAddOns,
           notes: cleanNotes,
           addedByUid: participantId,
-          addedByNickname: nickname,
+          addedByNickname: resolvedName,
           sharedWithUids: [participantId],
-          sharedWithNames: [nickname],
+          sharedWithNames: [resolvedName],
         );
         tx.set(docRef, cartItem.toFirestore());
       }
@@ -127,37 +224,55 @@ class CartService {
     required String targetUid,
     required String targetName,
   }) async {
-    final ref = _db
-        .collection('tableSessions')
-        .doc(sessionId)
-        .collection('cartItems')
-        .doc(cartItemId);
+    final sessionRef = _db.collection('tableSessions').doc(sessionId);
+    final ref = sessionRef.collection('cartItems').doc(cartItemId);
 
     return _db.runTransaction((tx) async {
+      final sessionSnap = await tx.get(sessionRef);
       final snap = await tx.get(ref);
       if (!snap.exists) return true;
+
+      final participants = _readParticipantsMap(sessionSnap.data());
       final data = snap.data()!;
+
+      final existingAddedByUid = data['addedByUid']?.toString() ?? '';
+      final existingAddedByName = data['addedByNickname']?.toString() ?? '';
+      final updatedAddedByName = _pickBetterName(
+        _resolveDinerName(
+          participants,
+          existingAddedByUid,
+          existingAddedByName,
+        ),
+        existingAddedByName,
+      );
 
       final rawUids = data['sharedWithUids'] as List?;
       final rawNames = data['sharedWithNames'] as List?;
       final List<String> uids = (rawUids != null && rawUids.isNotEmpty)
           ? rawUids.map((e) => e.toString()).toList()
-          : [data['addedByUid']?.toString() ?? ''];
-      final List<String> names = (rawNames != null && rawNames.isNotEmpty)
-          ? rawNames.map((e) => e.toString()).toList()
-          : [data['addedByNickname']?.toString() ?? 'Guest'];
+          : [existingAddedByUid];
+      final List<String> names = List<String>.generate(
+        uids.length,
+        (i) {
+          final fallback = (rawNames != null && i < rawNames.length)
+              ? rawNames[i].toString()
+              : (uids[i] == existingAddedByUid ? updatedAddedByName : '');
+          return _resolveDinerName(participants, uids[i], fallback);
+        },
+      );
 
       final idx = uids.indexOf(targetUid);
       if (idx != -1) {
         if (uids.length <= 1) return false;
         uids.removeAt(idx);
-        if (idx < names.length) names.removeAt(idx);
+        names.removeAt(idx);
       } else {
         uids.add(targetUid);
-        names.add(targetName);
+        names.add(_resolveDinerName(participants, targetUid, targetName));
       }
 
       tx.update(ref, {
+        'addedByNickname': updatedAddedByName,
         'sharedWithUids': uids,
         'sharedWithNames': names,
         'updatedAt': FieldValue.serverTimestamp(),
@@ -172,8 +287,8 @@ class CartService {
     required String tableId,
     required String sessionId,
   }) async {
-    final cartCol =
-        _db.collection('tableSessions').doc(sessionId).collection('cartItems');
+    final sessionRef = _db.collection('tableSessions').doc(sessionId);
+    final cartCol = sessionRef.collection('cartItems');
     final initialSnap = await cartCol.get();
     if (initialSnap.docs.isEmpty) {
       throw Exception('Your cart is empty. Add at least one item first.');
@@ -186,7 +301,8 @@ class CartService {
         .where('status', isEqualTo: 'pending')
         .where('scope', isEqualTo: 'individual')
         .get();
-    final Map pendingPayByUid = {};
+    final Map<String, DocumentReference>> pendingPayByUid =
+        {};
     for (final doc in pendingSnap.docs) {
       final dUid = doc.data()['dinerUid']?.toString();
       if (dUid != null && dUid.isNotEmpty) {
@@ -198,7 +314,10 @@ class CartService {
 
     await _db.runTransaction((tx) async {
       // --- PHASE 1: ALL READS FIRST ---
-      final List liveCartDocs = [];
+      final sessionSnap = await tx.get(sessionRef);
+      final participants = _readParticipantsMap(sessionSnap.data());
+
+      final List<DocumentSnapshot>> liveCartDocs = [];
       for (final d in initialSnap.docs) {
         final fresh = await tx.get(d.reference);
         if (fresh.exists) liveCartDocs.add(fresh);
@@ -210,16 +329,15 @@ class CartService {
       final uniqueMenuIds = liveCartDocs
           .map((d) => d.data()!['menuItemId'].toString())
           .toSet();
-      final Map menuDocs = {};
+      final Map<String, Map<String, dynamic>> menuDocs = {};
       for (final menuId in uniqueMenuIds) {
-        final mSnap =
-            await tx.get(_db.collection('menuItems').doc(menuId.toString()));
+        final mSnap = await tx.get(_db.collection('menuItems').doc(menuId));
         if (mSnap.exists) menuDocs[menuId] = mSnap.data()!;
       }
 
-      final Map deductions = {};
-      final List orderItems = [];
-      final Map dinerBillAdditions = {};
+      final Map<String, double> deductions = {};
+      final List> orderItems = [];
+      final Map<String, Map<String, dynamic>> dinerBillAdditions = {};
       int orderTotalCents = 0;
 
       for (final doc in liveCartDocs) {
@@ -230,7 +348,9 @@ class CartService {
         orderTotalCents += lineTotalCents;
 
         final addedByUid = c['addedByUid']?.toString() ?? '';
-        final addedByName = c['addedByNickname']?.toString() ?? 'Guest';
+        final rawAddedByName = c['addedByNickname']?.toString() ?? 'Guest';
+        final addedByName =
+            _resolveDinerName(participants, addedByUid, rawAddedByName);
         final temp = c['temperature']?.toString() ?? '';
         final rawAddOns = c['addOns'] as List?;
         final List<String> itemAddOns = rawAddOns != null
@@ -243,17 +363,24 @@ class CartService {
             (rawSharedUids != null && rawSharedUids.isNotEmpty)
                 ? rawSharedUids.map((e) => e.toString()).toList()
                 : [addedByUid];
-        final List<String> sharedNames =
-            (rawSharedNames != null && rawSharedNames.isNotEmpty)
-                ? rawSharedNames.map((e) => e.toString()).toList()
-                : [addedByName];
+        final List<String> sharedNames = List<String>.generate(
+          sharedUids.length,
+          (i) {
+            final sUid = sharedUids[i];
+            final fallback =
+                (rawSharedNames != null && i < rawSharedNames.length)
+                    ? rawSharedNames[i].toString()
+                    : (sUid == addedByUid ? addedByName : 'Guest');
+            return _resolveDinerName(participants, sUid, fallback);
+          },
+        );
 
         final shareCentsList = splitCents(lineTotalCents, sharedUids.length);
-        final List shareBreakdown = [];
+        final List> shareBreakdown = [];
 
         for (int i = 0; i < sharedUids.length; i++) {
           final sUid = sharedUids[i];
-          final sName = i < sharedNames.length ? sharedNames[i] : 'Guest';
+          final sName = sharedNames[i];
           final sCents = shareCentsList[i];
           final sAmount = sCents / 100.0;
 
@@ -263,7 +390,7 @@ class CartService {
             'shareAmount': sAmount,
           });
 
-          final existingEntry = dinerBillAdditions[sUid] as Map?;
+          final existingEntry = dinerBillAdditions[sUid];
           final List itemDetails = existingEntry != null
               ? List.from(existingEntry['items'] as List)
               : [];
@@ -281,8 +408,14 @@ class CartService {
             'sharedWithNames': sharedNames,
           });
 
+          final prevNickname = existingEntry?['nickname']?.toString() ?? '';
+          final mergedNickname = _pickBetterName(
+            _resolveDinerName(participants, sUid, sName),
+            prevNickname,
+          );
+
           dinerBillAdditions[sUid] = {
-            'nickname': sName,
+            'nickname': mergedNickname,
             'addCents': ((existingEntry?['addCents'] as int?) ?? 0) + sCents,
             'items': itemDetails,
           };
@@ -308,23 +441,23 @@ class CartService {
         for (final r in recipe) {
           final matId = r['rawMaterialId'].toString();
           final perServing = (r['qtyPerServing'] as num).toDouble();
-          final prev = (deductions[matId] as num? ?? 0).toDouble();
+          final prev = deductions[matId] ?? 0;
           deductions[matId] = prev + (perServing * qty);
         }
       }
 
       // Read raw material docs needed for stock deduction
-      final Map matSnaps = {};
+      final Map<String, DocumentSnapshot>> matSnaps = {};
       for (final matId in deductions.keys) {
         matSnaps[matId] =
-            await tx.get(_db.collection('rawMaterials').doc(matId.toString()));
+            await tx.get(_db.collection('rawMaterials').doc(matId));
       }
 
       for (final entry in deductions.entries) {
         final snap = matSnaps[entry.key]!;
         if (!snap.exists) continue;
         final cur = (snap.data()!['currentStock'] as num).toDouble();
-        final deduct = (entry.value as num).toDouble();
+        final deduct = entry.value;
         if (cur - deduct < 0) {
           throw Exception(
             'Insufficient stock for ${snap.data()!['name']}. Ask staff to check availability.',
@@ -333,7 +466,8 @@ class CartService {
       }
 
       // Re-read any existing pending payment docs inside the transaction
-      final Map existingPaySnaps = {};
+      final Map<String, DocumentSnapshot>>
+          existingPaySnaps = {};
       for (final dUid in dinerBillAdditions.keys) {
         final ref = pendingPayByUid[dUid];
         if (ref != null) {
@@ -356,7 +490,7 @@ class CartService {
         if (!snap.exists) continue;
         final cur = (snap.data()!['currentStock'] as num).toDouble();
         final thresh = (snap.data()!['lowStockThreshold'] as num).toDouble();
-        final deduct = (entry.value as num).toDouble();
+        final deduct = entry.value;
         final newStock = cur - deduct;
         tx.update(snap.reference, {
           'currentStock': newStock,
@@ -367,8 +501,8 @@ class CartService {
 
       // Directly create or append to each diner's checkout bill
       for (final entry in dinerBillAdditions.entries) {
-        final dUid = entry.key.toString();
-        final billInfo = entry.value as Map;
+        final dUid = entry.key;
+        final billInfo = entry.value;
         final nickname = billInfo['nickname'].toString();
         final addCents = billInfo['addCents'] as int;
         final newDetails = List.from(billInfo['items'] as List);
@@ -381,9 +515,14 @@ class CartService {
           final prevCents =
               (((prevData?['amount'] as num?) ?? 0) * 100).round();
           final prevItems = List.from((prevData?['items'] as List?) ?? []);
+          final existingName = prevData?['dinerNickname']?.toString() ?? '';
+          final finalNickname = _pickBetterName(
+            _resolveDinerName(participants, dUid, nickname),
+            existingName,
+          );
           tx.update(existingSnap.reference, {
             'amount': (prevCents + addCents) / 100.0,
-            'dinerNickname': nickname,
+            'dinerNickname': finalNickname,
             'items': [...prevItems, ...newDetails],
           });
         } else {
@@ -393,7 +532,7 @@ class CartService {
             'tableId': tableId,
             'scope': 'individual',
             'dinerUid': dUid,
-            'dinerNickname': nickname,
+            'dinerNickname': _resolveDinerName(participants, dUid, nickname),
             'amount': addCents / 100.0,
             'status': 'pending',
             'referenceCode': generateBillRef(tableId),
