@@ -390,8 +390,34 @@ class SplitBillScreen extends ConsumerWidget {
                     final statusStr = order.status.toString();
                     final step = _orderStepIndex(statusStr);
                     final isCancelled = statusStr.toLowerCase() == 'cancelled';
+
+                    final String stepLabel = step == 2
+                        ? 'Ready'
+                        : (step == 1 ? 'Preparing' : 'Received');
+                    final Color stepBg = step == 2
+                        ? OrderStatusColors.readyBg
+                        : (step == 1
+                            ? OrderStatusColors.preparingBg
+                            : OrderStatusColors.pendingBg);
+                    final Color stepBorder = isCancelled
+                        ? CafeColors.danger.withAlpha(90)
+                        : (step == 2
+                            ? OrderStatusColors.readyBorder
+                            : (step == 1
+                                ? OrderStatusColors.preparingBorder
+                                : OrderStatusColors.pendingBorder));
+                    final Color stepText = step == 2
+                        ? OrderStatusColors.readyText
+                        : (step == 1
+                            ? OrderStatusColors.preparingText
+                            : OrderStatusColors.pendingText);
+
                     return Card(
                       margin: const EdgeInsets.only(bottom: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        side: BorderSide(color: stepBorder, width: 1.2),
+                      ),
                       child: Padding(
                         padding: const EdgeInsets.all(14),
                         child: Column(
@@ -400,13 +426,46 @@ class SplitBillScreen extends ConsumerWidget {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  'Order Round ${idx + 1}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    color: CafeColors.espresso,
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        'Order Round ${idx + 1}',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          color: CafeColors.espresso,
+                                        ),
+                                      ),
+                                      if (!isCancelled)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: stepBg,
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border:
+                                                Border.all(color: stepBorder),
+                                          ),
+                                          child: Text(
+                                            stepLabel,
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: stepText,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                 ),
+                                const SizedBox(width: 8),
                                 Text(
                                   _formatClock(order.submittedAt),
                                   style: const TextStyle(
@@ -703,10 +762,35 @@ class _OrderProgressRow extends StatelessWidget {
       Icons.coffee_maker_rounded,
       Icons.room_service_rounded,
     ];
+    final colors = [
+      OrderStatusColors.pendingSolid,
+      OrderStatusColors.preparingSolid,
+      OrderStatusColors.readySolid,
+    ];
+
+    Widget buildConnector({
+      required bool active,
+      required Color startColor,
+      required Color endColor,
+    }) {
+      return Container(
+        height: 3,
+        decoration: BoxDecoration(
+          color: active ? null : OrderStatusColors.inactiveLine,
+          gradient: active
+              ? LinearGradient(colors: [startColor, endColor])
+              : null,
+        ),
+      );
+    }
 
     return Row(
       children: List.generate(3, (i) {
         final done = i <= activeStep;
+        final stepColor = colors[i];
+        final leftActive = i > 0 && i <= activeStep;
+        final rightActive = i < 2 && i < activeStep;
+
         return Expanded(
           child: Column(
             children: [
@@ -715,38 +799,49 @@ class _OrderProgressRow extends StatelessWidget {
                   Expanded(
                     child: i == 0
                         ? const SizedBox.shrink()
-                        : Container(
-                            height: 3,
-                            color: i <= activeStep
-                                ? CafeColors.matcha
-                                : CafeColors.border,
+                        : buildConnector(
+                            active: leftActive,
+                            startColor: Color.lerp(
+                                  colors[i - 1],
+                                  colors[i],
+                                  0.5,
+                                ) ??
+                                colors[i],
+                            endColor: colors[i],
                           ),
                   ),
                   Container(
-                    width: 30,
-                    height: 30,
+                    width: 32,
+                    height: 32,
                     decoration: BoxDecoration(
-                      color: done ? CafeColors.matcha : CafeColors.cream,
+                      color:
+                          done ? stepColor : OrderStatusColors.inactiveCircle,
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: done ? CafeColors.matcha : CafeColors.border,
+                        color:
+                            done ? stepColor : OrderStatusColors.inactiveLine,
                         width: 1.5,
                       ),
                     ),
                     child: Icon(
                       icons[i],
-                      size: 16,
-                      color: done ? Colors.white : CafeColors.textMuted,
+                      size: 17,
+                      color:
+                          done ? Colors.white : OrderStatusColors.inactiveText,
                     ),
                   ),
                   Expanded(
                     child: i == 2
                         ? const SizedBox.shrink()
-                        : Container(
-                            height: 3,
-                            color: i < activeStep
-                                ? CafeColors.matcha
-                                : CafeColors.border,
+                        : buildConnector(
+                            active: rightActive,
+                            startColor: colors[i],
+                            endColor: Color.lerp(
+                                  colors[i],
+                                  colors[i + 1],
+                                  0.5,
+                                ) ??
+                                colors[i],
                           ),
                   ),
                 ],
@@ -757,7 +852,7 @@ class _OrderProgressRow extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: done ? FontWeight.w800 : FontWeight.w500,
-                  color: done ? CafeColors.espresso : CafeColors.textMuted,
+                  color: done ? stepColor : OrderStatusColors.inactiveText,
                 ),
               ),
             ],

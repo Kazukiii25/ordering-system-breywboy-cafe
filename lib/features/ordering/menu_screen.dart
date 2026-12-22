@@ -54,12 +54,19 @@ String _formatItemPriceRange(MenuItem item) {
   return '${formatRM(min)} – ${formatRM(max)}';
 }
 
+String _formatAddOnExtraPrice(double price) {
+  if (price <= 0) return 'Free';
+  return '+${formatRM(price)}';
+}
+
 class _CustomizeResult {
   final String temperature;
+  final List<String> addOns;
   final String notes;
 
   const _CustomizeResult({
     required this.temperature,
+    required this.addOns,
     required this.notes,
   });
 }
@@ -125,6 +132,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
   Future<void> _addItemToCart(
     MenuItem item, {
     String temperature = '',
+    List<String> addOns = const [],
     String notes = '',
   }) async {
     if (_addingIds.contains(item.id)) return;
@@ -140,10 +148,11 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
         participantId: pid,
         nickname: _nickname,
         temperature: temperature,
+        addOns: addOns,
         notes: notes,
       );
       if (mounted) {
-        final addedName = item.displayNameWithTemp(temperature);
+        final addedName = item.displayNameWithOptions(temperature, addOns);
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -179,7 +188,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
   }
 
   Future<void> _handleQuickAdd(MenuItem item) async {
-    if (item.temperatures.length >= 2) {
+    if (item.temperatures.length >= 2 || item.hasAddOns) {
       await _openCustomizeSheet(item);
       return;
     }
@@ -200,6 +209,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
       await _addItemToCart(
         item,
         temperature: result.temperature,
+        addOns: result.addOns,
         notes: result.notes,
       );
     }
@@ -1282,7 +1292,7 @@ class _MenuScreenState extends ConsumerState<MenuScreen> {
                               crossAxisCount: cols,
                               crossAxisSpacing: 12,
                               mainAxisSpacing: 12,
-                              mainAxisExtent: 152,
+                              mainAxisExtent: 166,
                             ),
                             delegate: SliverChildBuilderDelegate(
                               (_, i) {
@@ -1330,6 +1340,7 @@ class _CustomizeItemSheet extends StatefulWidget {
 class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
   final _notesCtrl = TextEditingController();
   final Set<String> _pickedChips = {};
+  final Set<String> _selectedAddOns = {};
   late String _selectedTemp;
 
   @override
@@ -1343,6 +1354,12 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
   void dispose() {
     _notesCtrl.dispose();
     super.dispose();
+  }
+
+  List<String> get _orderedSelectedAddOns {
+    return widget.item.addOns
+        .where((addOn) => _selectedAddOns.contains(addOn))
+        .toList();
   }
 
   List<String> get _availableQuickNotes {
@@ -1366,6 +1383,16 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
     });
   }
 
+  void _toggleAddOn(String addOn) {
+    setState(() {
+      if (_selectedAddOns.contains(addOn)) {
+        _selectedAddOns.remove(addOn);
+      } else {
+        _selectedAddOns.add(addOn);
+      }
+    });
+  }
+
   void _toggleChip(String note) {
     setState(() {
       if (_pickedChips.contains(note)) {
@@ -1380,9 +1407,17 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final activePrice = _selectedTemp.isEmpty
-        ? item.price
-        : item.priceForTemperature(_selectedTemp);
+    final orderedAddOns = _orderedSelectedAddOns;
+    final activePrice = item.totalUnitPrice(_selectedTemp, orderedAddOns);
+    final addOnCount = orderedAddOns.length;
+    final addOnSuffix = addOnCount == 0
+        ? ''
+        : (addOnCount == 1 ? ' (+1 add-on)' : ' (+$addOnCount add-ons)');
+    final buttonLabel = _selectedTemp.isEmpty
+        ? (addOnCount == 0
+            ? 'Add to Cart • ${formatRM(activePrice)}'
+            : 'Add$addOnSuffix • ${formatRM(activePrice)}')
+        : 'Add $_selectedTemp$addOnSuffix • ${formatRM(activePrice)}';
 
     return SafeArea(
       top: false,
@@ -1469,7 +1504,9 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
                                 ),
                                 child: Text(
                                   formatRM(activePrice),
-                                  key: ValueKey('$_selectedTemp-$activePrice'),
+                                  key: ValueKey(
+                                    '$_selectedTemp-${orderedAddOns.join(",")}-$activePrice',
+                                  ),
                                   style: const TextStyle(
                                     fontSize: 18,
                                     fontWeight: FontWeight.w900,
@@ -1514,6 +1551,34 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
                         ],
                       ),
                     ],
+                    if (item.hasAddOns) ...[
+                      const SizedBox(height: 18),
+                      const Text(
+                        'Add-Ons (Optional)',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: CafeColors.espresso,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          for (int i = 0; i < item.addOns.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 10),
+                            Expanded(
+                              child: _AddOnOptionCard(
+                                label: item.addOns[i],
+                                extraPrice: item.priceForAddOn(item.addOns[i]),
+                                selected:
+                                    _selectedAddOns.contains(item.addOns[i]),
+                                onTap: () => _toggleAddOn(item.addOns[i]),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 18),
                     const Text(
                       'Quick Preferences',
@@ -1548,7 +1613,7 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
                       controller: _notesCtrl,
                       decoration: const InputDecoration(
                         labelText: 'Special notes (optional)',
-                        hintText: 'e.g. Less sweet, oat milk',
+                        hintText: 'e.g. Less sweet, less foam',
                         prefixIcon: Icon(Icons.edit_note_rounded),
                       ),
                     ),
@@ -1564,15 +1629,12 @@ class _CustomizeItemSheetState extends State<_CustomizeItemSheet> {
                           context,
                           _CustomizeResult(
                             temperature: _selectedTemp,
+                            addOns: orderedAddOns,
                             notes: _notesCtrl.text,
                           ),
                         ),
                         icon: const Icon(Icons.add_shopping_cart_rounded),
-                        label: Text(
-                          _selectedTemp.isEmpty
-                              ? 'Add to Cart • ${formatRM(activePrice)}'
-                              : 'Add $_selectedTemp • ${formatRM(activePrice)}',
-                        ),
+                        label: Text(buttonLabel),
                       ),
                     ),
                   ],
@@ -1660,6 +1722,95 @@ class _TempOptionCard extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AddOnOptionCard extends StatelessWidget {
+  final String label;
+  final double extraPrice;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _AddOnOptionCard({
+    required this.label,
+    required this.extraPrice,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isOat = label == 'Oat Milk';
+    final isShot = label == 'Extra Shot';
+    final icon = isOat
+        ? Icons.water_drop_rounded
+        : (isShot ? Icons.bolt_rounded : Icons.add_circle_outline_rounded);
+
+    return Material(
+      color: selected ? CafeColors.latte : Colors.white,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected ? CafeColors.roast : CafeColors.border,
+              width: selected ? 2 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 19,
+                color: selected ? CafeColors.roast : CafeColors.textMuted,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: CafeColors.espresso,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      _formatAddOnExtraPrice(extraPrice),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color:
+                            selected ? CafeColors.roast : CafeColors.textMuted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                selected
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                size: 18,
+                color: selected ? CafeColors.roast : CafeColors.border,
               ),
             ],
           ),
@@ -1789,64 +1940,68 @@ class _MenuCard extends StatelessWidget {
                         Wrap(
                           spacing: 5,
                           runSpacing: 4,
-                          children: item.temperatures.map((temp) {
-                            final isHot = temp == 'Hot';
-                            final fg = isHot
-                                ? const Color(0xFF9A4A12)
-                                : const Color(0xFF1F5F8B);
-                            final bg = isHot
-                                ? const Color(0xFFFFF3E6)
-                                : const Color(0xFFEEF6FC);
-                            final border = isHot
-                                ? const Color(0xFFE7BA8C)
-                                : const Color(0xFFA9CBE6);
-                            return Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: bg,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: border),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    isHot
-                                        ? Icons.local_fire_department_rounded
-                                        : Icons.ac_unit_rounded,
-                                    size: 11,
-                                    color: fg,
+                          children: [
+                            for (final temp in item.temperatures)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: temp == 'Hot'
+                                      ? const Color(0xFFFFF3E6)
+                                      : const Color(0xFFEEF6FC),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: temp == 'Hot'
+                                        ? const Color(0xFFE7BA8C)
+                                        : const Color(0xFFA9CBE6),
                                   ),
-                                  const SizedBox(width: 2.5),
-                                  Text(
-                                    temp,
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: fg,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      temp == 'Hot'
+                                          ? Icons.local_fire_department_rounded
+                                          : Icons.ac_unit_rounded,
+                                      size: 11,
+                                      color: temp == 'Hot'
+                                          ? const Color(0xFF9A4A12)
+                                          : const Color(0xFF1F5F8B),
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(width: 2.5),
+                                    Text(
+                                      temp,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        color: temp == 'Hot'
+                                            ? const Color(0xFF9A4A12)
+                                            : const Color(0xFF1F5F8B),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            );
-                          }).toList(),
+                          ],
                         ),
                       ],
                       const Spacer(),
                       Row(
                         children: [
                           Expanded(
-                            child: Text(
-                              _formatItemPriceRange(item),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w900,
-                                color: CafeColors.roast,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                _formatItemPriceRange(item),
+                                maxLines: 1,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w900,
+                                  color: CafeColors.roast,
+                                ),
                               ),
                             ),
                           ),

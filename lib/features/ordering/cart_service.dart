@@ -24,6 +24,7 @@ class CartService {
     required String participantId,
     required String nickname,
     String temperature = '',
+    List<String> addOns = const [],
     String notes = '',
   }) async {
     final cartCol =
@@ -32,17 +33,38 @@ class CartService {
     final cleanTemp = temperature.trim().isEmpty
         ? ''
         : normalizeTemperatureLabel(temperature);
-    final selectedPrice = cleanTemp.isEmpty
-        ? item.price
-        : item.priceForTemperature(cleanTemp);
-    final displayName = item.displayNameWithTemp(cleanTemp);
+
+    final List<String> cleanAddOns = [];
+    for (final raw in addOns) {
+      final normalized = normalizeAddOnLabel(raw);
+      if (normalized.isNotEmpty && !cleanAddOns.contains(normalized)) {
+        cleanAddOns.add(normalized);
+      }
+    }
+    cleanAddOns.sort((a, b) {
+      final ia = kCoffeeAddOns.indexOf(a);
+      final ib = kCoffeeAddOns.indexOf(b);
+      if (ia != -1 && ib != -1) return ia.compareTo(ib);
+      if (ia != -1) return -1;
+      if (ib != -1) return 1;
+      return a.compareTo(b);
+    });
+
+    final selectedPrice = item.totalUnitPrice(cleanTemp, cleanAddOns);
+    final displayName = item.displayNameWithOptions(cleanTemp, cleanAddOns);
 
     final cleanNotes = notes.trim();
     final tempKey = cleanTemp.isEmpty ? 'std' : cleanTemp.toLowerCase();
+    final addOnsKey = cleanAddOns.isEmpty
+        ? 'base'
+        : cleanAddOns
+            .map((a) => a.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ''))
+            .join('-');
     final notesKey = cleanNotes.isEmpty
         ? 'plain'
         : base64UrlEncode(utf8.encode(cleanNotes.toLowerCase()));
-    final docId = '${participantId}_${item.id}_${tempKey}_$notesKey';
+    final docId =
+        '${participantId}_${item.id}_${tempKey}_${addOnsKey}_$notesKey';
     final docRef = cartCol.doc(docId);
 
     await _db.runTransaction((tx) async {
@@ -54,6 +76,7 @@ class CartService {
           'name': displayName,
           'unitPrice': selectedPrice,
           'temperature': cleanTemp,
+          'addOns': cleanAddOns,
           'quantity': currentQty + 1,
           'updatedAt': FieldValue.serverTimestamp(),
         });
@@ -65,6 +88,7 @@ class CartService {
           unitPrice: selectedPrice,
           quantity: 1,
           temperature: cleanTemp,
+          addOns: cleanAddOns,
           notes: cleanNotes,
           addedByUid: participantId,
           addedByNickname: nickname,
@@ -208,6 +232,10 @@ class CartService {
         final addedByUid = c['addedByUid']?.toString() ?? '';
         final addedByName = c['addedByNickname']?.toString() ?? 'Guest';
         final temp = c['temperature']?.toString() ?? '';
+        final rawAddOns = c['addOns'] as List?;
+        final List<String> itemAddOns = rawAddOns != null
+            ? rawAddOns.map((e) => e.toString()).toList()
+            : <String>[];
         final rawSharedUids = c['sharedWithUids'] as List?;
         final rawSharedNames = c['sharedWithNames'] as List?;
 
@@ -247,6 +275,7 @@ class CartService {
             'lineTotal': lineTotalCents / 100.0,
             'shareAmount': sAmount,
             'temperature': temp,
+            'addOns': itemAddOns,
             'notes': c['notes'] ?? '',
             'addedByNickname': addedByName,
             'sharedWithNames': sharedNames,
@@ -265,6 +294,7 @@ class CartService {
           'unitPrice': unitPrice,
           'quantity': qty,
           'temperature': temp,
+          'addOns': itemAddOns,
           'notes': c['notes'] ?? '',
           'dinerUid': addedByUid,
           'dinerNickname': addedByName,

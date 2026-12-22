@@ -7,6 +7,7 @@ class CartItem {
   final double unitPrice;
   final int quantity;
   final String temperature;
+  final List<String> addOns;
   final String notes;
   final String addedByUid;
   final String addedByNickname;
@@ -20,6 +21,7 @@ class CartItem {
     required this.unitPrice,
     required this.quantity,
     this.temperature = '',
+    this.addOns = const [],
     required this.notes,
     required this.addedByUid,
     required this.addedByNickname,
@@ -36,6 +38,7 @@ class CartItem {
     final data = doc.data() as Map<String, dynamic>;
     final addedUid = data['addedByUid']?.toString() ?? '';
     final addedName = data['addedByNickname']?.toString() ?? 'Guest';
+    final rawAddOns = data['addOns'] as List?;
     final rawUids = data['sharedWithUids'] as List?;
     final rawNames = data['sharedWithNames'] as List?;
 
@@ -46,6 +49,9 @@ class CartItem {
       unitPrice: (data['unitPrice'] as num? ?? 0).toDouble(),
       quantity: (data['quantity'] as num? ?? 1).toInt(),
       temperature: data['temperature']?.toString() ?? '',
+      addOns: rawAddOns != null
+          ? rawAddOns.map((e) => e.toString()).toList()
+          : const [],
       notes: data['notes']?.toString() ?? '',
       addedByUid: addedUid,
       addedByNickname: addedName,
@@ -64,6 +70,7 @@ class CartItem {
         'unitPrice': unitPrice,
         'quantity': quantity,
         'temperature': temperature,
+        'addOns': addOns,
         'notes': notes,
         'addedByUid': addedByUid,
         'addedByNickname': addedByNickname,

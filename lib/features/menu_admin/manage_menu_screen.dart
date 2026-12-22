@@ -18,65 +18,10 @@ const List<String> kMenuCategories = [
   'Matcha Series',
 ];
 
-bool _isTemperatureCategory(String category) {
-  final normalized =
-      category.trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), ' ');
-  return normalized == 'coffee' || normalized == 'non coffee';
-}
-
-List<String> _parseTemperatures(Object? raw) {
-  if (raw is! List) return const [];
-  final result = <String>[];
-  for (final entry in raw) {
-    final value = entry.toString().trim().toLowerCase();
-    if (value == 'hot' && !result.contains('Hot')) {
-      result.add('Hot');
-    } else if ((value == 'ice' || value == 'iced') && !result.contains('Ice')) {
-      result.add('Ice');
-    }
-  }
-  return result;
-}
-
-Map<String, double> _parseTemperaturePrices(
-  Object? raw,
-  List<String> temps,
-  double fallbackPrice,
-) {
-  final result = <String, double>{};
-  if (raw is Map) {
-    raw.forEach((key, value) {
-      final k = key.toString().trim().toLowerCase();
-      final parsed = value is num
-          ? value.toDouble()
-          : double.tryParse(value?.toString() ?? '');
-      if (parsed != null && parsed > 0) {
-        if (k == 'hot') result['Hot'] = parsed;
-        if (k == 'ice' || k == 'iced') result['Ice'] = parsed;
-      }
-    });
-  }
-  for (final temp in temps) {
-    if (!result.containsKey(temp) && fallbackPrice > 0) {
-      result[temp] = fallbackPrice;
-    }
-  }
-  return result;
-}
-
-String _formatPriceSummary(
-  double fallbackPrice,
-  List<String> temps,
-  Map<String, double> tempPrices,
-) {
-  final prices = <double>[];
-  for (final t in temps) {
-    final p = tempPrices[t];
-    if (p != null && p > 0) prices.add(p);
-  }
-  if (prices.isEmpty) return formatRM(fallbackPrice);
-  final minPrice = prices.reduce((a, b) => a < b ? a : b);
-  final maxPrice = prices.reduce((a, b) => a > b ? a : b);
+String _formatPriceSummary(MenuItem item) {
+  if (!item.hasTemperatures) return formatRM(item.price);
+  final minPrice = item.minPrice;
+  final maxPrice = item.maxPrice;
   if ((maxPrice - minPrice).abs() < 0.001) {
     return formatRM(minPrice);
   }
@@ -93,19 +38,11 @@ class ManageMenuScreen extends ConsumerStatefulWidget {
 class _ManageMenuScreenState extends ConsumerState<ManageMenuScreen> {
   String _filterCategory = 'All';
 
-  Future<void> _openEditor({
-    MenuItem? existing,
-    List<String> initialTemperatures = const [],
-    Map<String, double> initialTemperaturePrices = const {},
-  }) async {
+  Future<void> _openEditor({MenuItem? existing}) async {
     await showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _MenuEditorDialog(
-        existing: existing,
-        initialTemperatures: initialTemperatures,
-        initialTemperaturePrices: initialTemperaturePrices,
-      ),
+      builder: (_) => _MenuEditorDialog(existing: existing),
     );
   }
 
@@ -165,130 +102,97 @@ class _ManageMenuScreenState extends ConsumerState<ManageMenuScreen> {
             ),
           ),
           Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream: FirebaseFirestore.instance
-                  .collection('menuItems')
-                  .snapshots(),
-              builder: (_, rawSnap) {
-                final tempsById = <String, List<String>>{};
-                final tempPricesById = <String, Map<String, double>>{};
+            child: menuAsync.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) => Center(child: Text('Error: $e')),
+              data: (allItems) {
+                final items = _filterCategory == 'All'
+                    ? allItems
+                    : allItems
+                        .where((i) => i.category == _filterCategory)
+                        .toList();
 
-                for (final doc in rawSnap.data?.docs ?? const []) {
-                  final rawData = doc.data();
-                  if (rawData is Map) {
-                    final temps = _parseTemperatures(rawData['temperatures']);
-                    final rawPrice = rawData['price'];
-                    final fallbackPrice = rawPrice is num
-                        ? rawPrice.toDouble()
-                        : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
-                    tempsById[doc.id] = temps;
-                    tempPricesById[doc.id] = _parseTemperaturePrices(
-                      rawData['temperaturePrices'],
-                      temps,
-                      fallbackPrice,
-                    );
-                  }
+                if (items.isEmpty) {
+                  return Center(
+                    child: Text(
+                      _filterCategory == 'All'
+                          ? 'No menu items yet. Tap Add Menu Item.'
+                          : 'No items in $_filterCategory yet.',
+                    ),
+                  );
                 }
 
-                return menuAsync.when(
-                  loading: () =>
-                      const Center(child: CircularProgressIndicator()),
-                  error: (e, _) => Center(child: Text('Error: $e')),
-                  data: (allItems) {
-                    final items = _filterCategory == 'All'
-                        ? allItems
-                        : allItems
-                            .where((i) => i.category == _filterCategory)
-                            .toList();
+                return ListView.builder(
+                  padding: const EdgeInsets.only(bottom: 88),
+                  itemCount: items.length,
+                  itemBuilder: (_, i) {
+                    final item = items[i];
+                    final isDrink = isTemperatureCategory(item.category);
+                    final isCoffee = isCoffeeCategory(item.category);
+                    final priceSummary = isDrink
+                        ? _formatPriceSummary(item)
+                        : formatRM(item.price);
 
-                    if (items.isEmpty) {
-                      return Center(
-                        child: Text(
-                          _filterCategory == 'All'
-                              ? 'No menu items yet. Tap Add Menu Item.'
-                              : 'No items in $_filterCategory yet.',
+                    return Card(
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
+                      child: ListTile(
+                        leading: MenuImage(
+                          imageUrl: item.imageUrl,
+                          width: 56,
+                          height: 56,
                         ),
-                      );
-                    }
-
-                    return ListView.builder(
-                      padding: const EdgeInsets.only(bottom: 88),
-                      itemCount: items.length,
-                      itemBuilder: (_, i) {
-                        final item = items[i];
-                        final isDrink = _isTemperatureCategory(item.category);
-                        final List<String> temps = isDrink
-                            ? (tempsById[item.id] ?? [])
-                            : [];
-                        final Map<String, double> tempPrices = isDrink
-                            ? (tempPricesById[item.id] ?? {})
-                            : {};
-                        final priceSummary = isDrink
-                            ? _formatPriceSummary(item.price, temps, tempPrices)
-                            : formatRM(item.price);
-
-                        return Card(
-                          margin: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 6,
-                          ),
-                          child: ListTile(
-                            leading: MenuImage(
-                              imageUrl: item.imageUrl,
-                              width: 56,
-                              height: 56,
-                            ),
-                            title: Text('${item.name} ($priceSummary)'),
-                            subtitle: Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text(
-                                    item.isAvailable
-                                        ? item.category
-                                        : '${item.category} • Out of Stock',
-                                  ),
-                                  for (final temp in temps)
-                                    _TemperatureBadge(
-                                      label: temp,
-                                      price: tempPrices[temp] ?? item.price,
-                                    ),
-                                ],
+                        title: Text('${item.name} ($priceSummary)'),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                item.isAvailable
+                                    ? item.category
+                                    : '${item.category} • Out of Stock',
                               ),
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Switch(
-                                  value: item.isAvailable,
-                                  onChanged: (val) => FirebaseFirestore.instance
-                                      .collection('menuItems')
-                                      .doc(item.id)
-                                      .update({'isAvailable': val}),
-                                ),
-                                IconButton(
-                                  icon: const Icon(Icons.edit),
-                                  onPressed: () => _openEditor(
-                                    existing: item,
-                                    initialTemperatures: temps,
-                                    initialTemperaturePrices: tempPrices,
+                              if (isDrink)
+                                for (final temp in item.temperatures)
+                                  _TemperatureBadge(
+                                    label: temp,
+                                    price: item.priceForTemperature(temp),
                                   ),
-                                ),
-                                IconButton(
-                                  icon: const Icon(
-                                    Icons.delete,
-                                    color: Colors.red,
+                              if (isCoffee)
+                                for (final addOn in item.addOns)
+                                  _AddOnBadge(
+                                    label: addOn,
+                                    price: item.priceForAddOn(addOn),
                                   ),
-                                  onPressed: () => _confirmDelete(item),
-                                ),
-                              ],
-                            ),
+                            ],
                           ),
-                        );
-                      },
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Switch(
+                              value: item.isAvailable,
+                              onChanged: (val) => FirebaseFirestore.instance
+                                  .collection('menuItems')
+                                  .doc(item.id)
+                                  .update({'isAvailable': val}),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.edit),
+                              onPressed: () => _openEditor(existing: item),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete, color: Colors.red),
+                              onPressed: () => _confirmDelete(item),
+                            ),
+                          ],
+                        ),
+                      ),
                     );
                   },
                 );
@@ -348,16 +252,54 @@ class _TemperatureBadge extends StatelessWidget {
   }
 }
 
+class _AddOnBadge extends StatelessWidget {
+  final String label;
+  final double price;
+
+  const _AddOnBadge({
+    required this.label,
+    required this.price,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isOat = label == 'Oat Milk';
+    final text = price > 0 ? '+$label (${formatRM(price)})' : '+$label';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: CafeColors.latte,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: CafeColors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isOat ? Icons.water_drop_rounded : Icons.bolt_rounded,
+            size: 12,
+            color: CafeColors.roast,
+          ),
+          const SizedBox(width: 3),
+          Text(
+            text,
+            style: const TextStyle(
+              color: CafeColors.espresso,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MenuEditorDialog extends StatefulWidget {
   final MenuItem? existing;
-  final List<String> initialTemperatures;
-  final Map<String, double> initialTemperaturePrices;
 
-  const _MenuEditorDialog({
-    this.existing,
-    this.initialTemperatures = const [],
-    this.initialTemperaturePrices = const {},
-  });
+  const _MenuEditorDialog({this.existing});
 
   @override
   State<_MenuEditorDialog> createState() => _MenuEditorDialogState();
@@ -368,11 +310,15 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
   late final TextEditingController _priceCtrl;
   late final TextEditingController _hotPriceCtrl;
   late final TextEditingController _icePriceCtrl;
+  late final TextEditingController _oatMilkPriceCtrl;
+  late final TextEditingController _extraShotPriceCtrl;
 
   late String _category;
   late String _imageUrl;
   late bool _hasHot;
   late bool _hasIce;
+  late bool _hasOatMilk;
+  late bool _hasExtraShot;
 
   String _imageInfo = '';
   bool _processingImage = false;
@@ -390,8 +336,12 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
       text: existing != null ? existing.price.toStringAsFixed(2) : '',
     );
 
-    final hotInitial = widget.initialTemperaturePrices['Hot'];
-    final iceInitial = widget.initialTemperaturePrices['Ice'];
+    _category = (existing != null && kMenuCategories.contains(existing.category))
+        ? existing.category
+        : kMenuCategories.first;
+
+    final hotInitial = existing?.temperaturePrices['Hot'];
+    final iceInitial = existing?.temperaturePrices['Ice'];
     _hotPriceCtrl = TextEditingController(
       text: (hotInitial != null && hotInitial > 0)
           ? hotInitial.toStringAsFixed(2)
@@ -403,24 +353,40 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
           : (existing != null ? existing.price.toStringAsFixed(2) : ''),
     );
 
-    _category = (existing != null && kMenuCategories.contains(existing.category))
-        ? existing.category
-        : kMenuCategories.first;
+    final oatInitial = existing != null
+        ? existing.priceForAddOn('Oat Milk')
+        : (kDefaultAddOnPrices['Oat Milk'] ?? 2.00);
+    final shotInitial = existing != null
+        ? existing.priceForAddOn('Extra Shot')
+        : (kDefaultAddOnPrices['Extra Shot'] ?? 2.00);
+    _oatMilkPriceCtrl = TextEditingController(
+      text: oatInitial.toStringAsFixed(2),
+    );
+    _extraShotPriceCtrl = TextEditingController(
+      text: shotInitial.toStringAsFixed(2),
+    );
 
     _imageUrl = existingImg;
     _imageInfo = existingImg.isEmpty
         ? ''
         : (isBase64 ? 'Uploaded photo attached' : 'Current photo attached');
 
-    final normalizedTemps =
-        widget.initialTemperatures.map((t) => t.trim().toLowerCase()).toSet();
-    if (_isTemperatureCategory(_category) && normalizedTemps.isNotEmpty) {
-      _hasHot = normalizedTemps.contains('hot');
-      _hasIce =
-          normalizedTemps.contains('ice') || normalizedTemps.contains('iced');
+    final existingTemps =
+        (existing?.temperatures ?? const <String>[]).toSet();
+    if (isTemperatureCategory(_category) && existingTemps.isNotEmpty) {
+      _hasHot = existingTemps.contains('Hot');
+      _hasIce = existingTemps.contains('Ice');
     } else {
       _hasHot = true;
       _hasIce = true;
+    }
+
+    if (existing != null && isCoffeeCategory(_category)) {
+      _hasOatMilk = existing.addOns.contains('Oat Milk');
+      _hasExtraShot = existing.addOns.contains('Extra Shot');
+    } else {
+      _hasOatMilk = true;
+      _hasExtraShot = true;
     }
   }
 
@@ -430,6 +396,8 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
     _priceCtrl.dispose();
     _hotPriceCtrl.dispose();
     _icePriceCtrl.dispose();
+    _oatMilkPriceCtrl.dispose();
+    _extraShotPriceCtrl.dispose();
     super.dispose();
   }
 
@@ -494,10 +462,13 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
       return;
     }
 
-    final isDrink = _isTemperatureCategory(_category);
+    final isDrink = isTemperatureCategory(_category);
+    final isCoffee = isCoffeeCategory(_category);
     double basePrice = 0;
     final List<String> temperatures = [];
     final Map<String, double> temperaturePrices = {};
+    final List<String> addOns = [];
+    final Map<String, double> addOnPrices = {};
 
     if (isDrink) {
       if (!_hasHot && !_hasIce) {
@@ -537,6 +508,32 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
       basePrice = parsed;
     }
 
+    if (isCoffee) {
+      if (_hasOatMilk) {
+        final oatPrice = double.tryParse(_oatMilkPriceCtrl.text.trim());
+        if (oatPrice == null || oatPrice < 0) {
+          _showError(
+            'Please enter a valid Oat Milk add-on price (0.00 or more).',
+          );
+          return;
+        }
+        addOns.add('Oat Milk');
+        addOnPrices['Oat Milk'] = oatPrice;
+      }
+
+      if (_hasExtraShot) {
+        final shotPrice = double.tryParse(_extraShotPriceCtrl.text.trim());
+        if (shotPrice == null || shotPrice < 0) {
+          _showError(
+            'Please enter a valid Extra Shot add-on price (0.00 or more).',
+          );
+          return;
+        }
+        addOns.add('Extra Shot');
+        addOnPrices['Extra Shot'] = shotPrice;
+      }
+    }
+
     setState(() => _saving = true);
     try {
       final payload = <String, dynamic>{
@@ -547,6 +544,8 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
         'isAvailable': widget.existing?.isAvailable ?? true,
         'temperatures': temperatures,
         'temperaturePrices': temperaturePrices,
+        'addOns': addOns,
+        'addOnPrices': addOnPrices,
       };
 
       final col = FirebaseFirestore.instance.collection('menuItems');
@@ -568,7 +567,8 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDrink = _isTemperatureCategory(_category);
+    final isDrink = isTemperatureCategory(_category);
+    final isCoffee = isCoffeeCategory(_category);
 
     return AlertDialog(
       title: Text(widget.existing == null ? 'Add Menu Item' : 'Edit Menu Item'),
@@ -667,7 +667,7 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
                       if (val == null) return;
                       setState(() {
                         _category = val;
-                        if (_isTemperatureCategory(val)) {
+                        if (isTemperatureCategory(val)) {
                           final fallback = _priceCtrl.text.trim();
                           if (fallback.isNotEmpty) {
                             if (_hotPriceCtrl.text.trim().isEmpty) {
@@ -684,7 +684,7 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
                 ),
               ),
 
-              // --- Hot / Ice Options & Separate Prices ---
+              // --- Hot / Ice Options & Separate Prices (Coffee, Non Coffee, Matcha Series) ---
               if (isDrink) ...[
                 const SizedBox(height: 16),
                 const Text(
@@ -810,6 +810,119 @@ class _MenuEditorDialogState extends State<_MenuEditorDialog> {
                       const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(labelText: 'Price (RM)'),
                 ),
+              ],
+
+              // --- Optional Add-Ons (Coffee Only) ---
+              if (isCoffee) ...[
+                const SizedBox(height: 18),
+                const Text(
+                  'Add-Ons (Optional)',
+                  style: TextStyle(
+                    color: CafeColors.espresso,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    FilterChip(
+                      label: const Text('Oat Milk'),
+                      avatar: Icon(
+                        Icons.water_drop_rounded,
+                        size: 16,
+                        color: _hasOatMilk ? Colors.white : CafeColors.roast,
+                      ),
+                      selected: _hasOatMilk,
+                      showCheckmark: false,
+                      backgroundColor: CafeColors.cream,
+                      selectedColor: CafeColors.roast,
+                      side: BorderSide(
+                        color:
+                            _hasOatMilk ? CafeColors.roast : CafeColors.border,
+                      ),
+                      labelStyle: TextStyle(
+                        color: _hasOatMilk ? Colors.white : CafeColors.espresso,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                      onSelected: (selected) =>
+                          setState(() => _hasOatMilk = selected),
+                    ),
+                    FilterChip(
+                      label: const Text('Extra Shot'),
+                      avatar: Icon(
+                        Icons.bolt_rounded,
+                        size: 16,
+                        color: _hasExtraShot ? Colors.white : CafeColors.roast,
+                      ),
+                      selected: _hasExtraShot,
+                      showCheckmark: false,
+                      backgroundColor: CafeColors.cream,
+                      selectedColor: CafeColors.roast,
+                      side: BorderSide(
+                        color: _hasExtraShot
+                            ? CafeColors.roast
+                            : CafeColors.border,
+                      ),
+                      labelStyle: TextStyle(
+                        color:
+                            _hasExtraShot ? Colors.white : CafeColors.espresso,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                      onSelected: (selected) =>
+                          setState(() => _hasExtraShot = selected),
+                    ),
+                  ],
+                ),
+                if (_hasOatMilk || _hasExtraShot) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      if (_hasOatMilk)
+                        Expanded(
+                          child: TextField(
+                            controller: _oatMilkPriceCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Oat Milk (+RM)',
+                              hintText: 'e.g. 2.00',
+                              prefixIcon: Icon(
+                                Icons.water_drop_rounded,
+                                size: 18,
+                                color: CafeColors.roast,
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_hasOatMilk && _hasExtraShot)
+                        const SizedBox(width: 12),
+                      if (_hasExtraShot)
+                        Expanded(
+                          child: TextField(
+                            controller: _extraShotPriceCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Extra Shot (+RM)',
+                              hintText: 'e.g. 2.00',
+                              prefixIcon: Icon(
+                                Icons.bolt_rounded,
+                                size: 18,
+                                color: CafeColors.roast,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ],
           ),

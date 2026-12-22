@@ -15,6 +15,31 @@ class CafeColors {
   static const Color danger = Color(0xFFC62828);
 }
 
+class OrderStatusColors {
+  // Pending / Received (Amber)
+  static const Color pendingSolid = Color(0xFFB45309);
+  static const Color pendingBg = Color(0xFFFFF4E5);
+  static const Color pendingBorder = Color(0xFFF0C48C);
+  static const Color pendingText = Color(0xFF92400E);
+
+  // Preparing (Blue)
+  static const Color preparingSolid = Color(0xFF1D6FA5);
+  static const Color preparingBg = Color(0xFFEAF3FA);
+  static const Color preparingBorder = Color(0xFFA2CAE8);
+  static const Color preparingText = Color(0xFF15537C);
+
+  // Ready / Served (Green)
+  static const Color readySolid = Color(0xFF2E6F40);
+  static const Color readyBg = Color(0xFFEAF5ED);
+  static const Color readyBorder = Color(0xFF9FD0AD);
+  static const Color readyText = Color(0xFF1E522C);
+
+  // Inactive stepper elements
+  static const Color inactiveCircle = Color(0xFFEAE2D8);
+  static const Color inactiveLine = Color(0xFFDFD5CA);
+  static const Color inactiveText = Color(0xFF8C7E73);
+}
+
 const List<Color> _dinerPalette = [
   Color(0xFF6F4E37),
   Color(0xFF3F6A52),

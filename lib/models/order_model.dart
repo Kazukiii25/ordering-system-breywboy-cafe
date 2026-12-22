@@ -30,6 +30,7 @@ class OrderLineItem {
   final double unitPrice;
   final int quantity;
   final String temperature;
+  final List<String> addOns;
   final String notes;
   final String dinerUid;
   final String dinerNickname;
@@ -43,6 +44,7 @@ class OrderLineItem {
     required this.unitPrice,
     required this.quantity,
     this.temperature = '',
+    this.addOns = const [],
     required this.notes,
     required this.dinerUid,
     required this.dinerNickname,
@@ -58,6 +60,7 @@ class OrderLineItem {
     final qty = (map['quantity'] as num? ?? 1).toInt();
     final dUid = map['dinerUid']?.toString() ?? '';
     final dName = map['dinerNickname']?.toString() ?? 'Guest';
+    final rawAddOns = map['addOns'] as List?;
     final rawUids = map['sharedWithUids'] as List?;
     final rawNames = map['sharedWithNames'] as List?;
     final rawBreakdown = map['shareBreakdown'] as List?;
@@ -80,6 +83,9 @@ class OrderLineItem {
       unitPrice: unitPrice,
       quantity: qty,
       temperature: map['temperature']?.toString() ?? '',
+      addOns: rawAddOns != null
+          ? rawAddOns.map((e) => e.toString()).toList()
+          : const [],
       notes: map['notes']?.toString() ?? '',
       dinerUid: dUid,
       dinerNickname: dName,
@@ -99,6 +105,7 @@ class OrderLineItem {
         'unitPrice': unitPrice,
         'quantity': quantity,
         'temperature': temperature,
+        'addOns': addOns,
         'notes': notes,
         'dinerUid': dinerUid,
         'dinerNickname': dinerNickname,
